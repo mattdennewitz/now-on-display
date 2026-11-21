@@ -1,6 +1,28 @@
 # Offline crawl probe: real-cohort gate
 
-**No policy decision yet.** Direct collection finished for the frozen 24-source cohort. The private local archive at `.probe-captures/pilot/manifest.json` holds 928 response records, including redirects, access responses and one TLS failure. All 877 retained body records (873 distinct bodies) passed SHA-256 verification. The manifest SHA-256 is `00d639faead143de811927cc1c3d2c2a5779fee03e9972b90ca99082edcea1bd`.
+## Matched offline replay
+
+**Inconclusive; neither policy was adopted.** After two independent AI review passes and adjudication, both policies ran on the same frozen captures for all 24 sources. Thirteen of the 16 holdout sources could be reviewed, and the reference identified current-at-capture physical display evidence for ten holdout institutions. Neither automated policy reported a supported current display claim. That is a missed opportunity, not a finding that nothing was on display.
+
+| Holdout result | Follow links | Sitemap plus samples |
+| --- | ---: | ---: |
+| Replay requests | 435 | 292 |
+| Useful reference pages found (of 122) | 111 | 98 |
+| Useful reference pages fetched | 104 | 31 |
+| Useful pages fully interpreted against the reference | 8 | 3 |
+| Institutions credited for current physical display | 0 | 0 |
+
+Following links found and fetched more useful pages, but the main failure came after fetching. On Renwick's *Alice with Rose* page it extracted the artwork and the gallery room, but did not produce a display claim. Both policies fetched Matthew Marks's *101 Drawings* exhibition page but failed to connect the **Works in Exhibition** list to the named venue and dates. Sitemap sampling saved requests but left 67 known useful pages unselected. No attempted URL was missing from the archive during replay; that does not establish full site coverage.
+
+Three holdout sources remain unreviewable for the decision: John Natsoulas Gallery's cross-origin redirect, Perrotin's missing current work detail, and MAMbo's `200` response containing a security challenge instead of museum content. Fralin, in development, was excluded after its `robots.txt` returned `403`. The holdout was unsealed only after the reference was frozen. The AI reviews are bounded and do not replace human verification.
+
+**Next:** Improve extraction on development examples: bind object-level display status, and bind named exhibition works to a physical venue and applicable dates. Keep direct link-following as the baseline, not as an adopted winner. Resolve or explicitly bound the remaining archive gaps, then use an untouched holdout to evaluate any tuned version. Do not relax robots or challenge handling to make the comparison complete.
+
+Private artifacts: `.probe-captures/pilot/paired-report.md`, `.probe-captures/pilot/reference.json` (SHA-256 `b75fb9ddc32e998588fe44ac9528d1e10a716a04a6c7a94f23d49e10c7d99677`), and the private review and adjudication records alongside them.
+
+## Direct capture
+
+The private local archive at `.probe-captures/pilot/manifest.json` holds 928 response records for the frozen 24-source cohort, including redirects, access responses and one TLS failure. All 877 retained body records (873 distinct bodies) passed SHA-256 verification. The manifest SHA-256 is `00d639faead143de811927cc1c3d2c2a5779fee03e9972b90ca99082edcea1bd`.
 
 | Split | Kind | Frozen sources | Sources with captured pages for review |
 | --- | --- | ---: | ---: |
@@ -12,7 +34,7 @@
 - **John Natsoulas Gallery (holdout):** the frozen entry returned `301` to `https://natsoulas.com/`; that is a different origin and the capture policy did not follow it.
 - **The Fralin Museum of Art (development):** `robots.txt` returned `403`; collection did not fetch the entry.
 
-The gitignored `.probe-captures/pilot/review-index.json` lists archived pages and these gaps without arm membership. Two independent reviewers still need to traverse the archive and freeze the adjudicated `reference.json` against the manifest. The held-out gap can affect adoption; do not claim a policy winner without resolving it. Verified the offline CLI reports an inconclusive gate without classifying holdout pages or running either replay arm. No paid services were used.
+The gitignored `.probe-captures/pilot/review-index.json` lists archived pages and access outcomes without arm membership. Before the independent review, the offline CLI correctly gated replay without classifying any holdout pages. No paid services were used.
 
 ## Original research archive gate
 
