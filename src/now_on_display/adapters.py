@@ -50,7 +50,7 @@ INSTITUTION_NAME = re.compile(
 DISPLAY_KEYS = ("displayStatus", "onViewStatus", "onView", "display_status", "on_view_status")
 WORK_KEYS = ("workFeatured", "workPresented", "featuredArtwork", "exhibitedArtwork", "exhibitedWorks")
 IDENTIFIER_LABELS = {"accession", "accession no", "accession number", "catalogue number", "catalog number", "object id", "object number", "identifier"}
-STATUS_LABELS = {"display status", "on view status", "exhibition status", "on view", "on display"}
+STATUS_LABELS = {"display status", "current display status", "on view status", "exhibition status", "on view", "on display"}
 VENUE_LABELS = {"venue", "display location", "gallery location", "physical location"}
 
 
@@ -617,9 +617,100 @@ API_ROOT = re.compile(r"(?:^|/)api/?$", re.I)
 EXHIBITIONS_HEADING = re.compile(r"^(?:(?:current|past|upcoming|all)\s+)?(?:exhibitions|exhibits)$", re.I)
 COLLECTION_HEADING = re.compile(r"^(?:(?:our|the|permanent|online)\s+)?(?:collections?|artworks)$", re.I)
 VISIT_HEADING = re.compile(r"^(?:visit(?: us)?|plan your visit|hours and location|contact(?: us)?)$", re.I)
-ARTWORK_LIST_HEADING = re.compile(r"^(?:(?:featured|exhibited)\s+(?:works|artworks)|works in (?:the|this) exhibition)$", re.I)
+ARTWORK_LIST_HEADING = re.compile(
+    r"^(?:(?:featured|exhibited|selected)\s+(?:works|artworks)|works in (?:(?:the|this) )?exhibition)$", re.I,
+)
 DETAILS_HEADING = re.compile(r"^(?:(?:object|artwork|exhibition) )?details$|^(?:display status|on view|venue|dates)$", re.I)
 HTML_LABELED = re.compile(r"\s*(?P<label>[^:\n]{1,48})\s*:\s*(?P<value>\S(?:.*?\S)?)\s*\Z", re.S)
+_DATE_RANGE = re.compile(
+    r"([A-Za-z]+ [0-9]{1,2})(?:,\s*([0-9]{4}))?\s*(?:–|—|-|to)\s*"
+    r"([A-Za-z]+ [0-9]{1,2}),\s*([0-9]{4})", re.I,
+)
+_STREET_VENUE = re.compile(
+    r"[0-9]+[A-Za-z]?\s+[^,]{1,90}\b(?:street|st\.?|avenue|ave\.?|road|rd\.?|lane|ln\.?|way|boulevard|blvd\.?)"
+    r"(?:,\s*[^,]+){0,3}", re.I,
+)
+
+
+def _english_date_range(text: str) -> tuple[date, date] | None:
+    match = _DATE_RANGE.fullmatch(text)
+    if not match:
+        return None
+    left, first_year, right, last_year = match.groups()
+    try:
+        start, end = (datetime.strptime(f"{day} {year}", "%B %d %Y").date()
+                      for day, year in ((left, first_year or last_year), (right, last_year)))
+    except ValueError:
+        return None
+    return (start, end) if start <= end else None
+
+
+def _gallery_checklist(findings: Findings, html: Selector, headings: list[Selector]) -> None:
+    """Bind a marked work checklist to the date and venue in the single event header."""
+    # Some exhibition templates use h1 for every section, including unrelated
+    # installation views. A self-identifying exhibition page title anchors the
+    # event header; section headings and site-wide address blocks cannot.
+    parts = re.split(r"\s+[-–—]\s+", html.xpath("normalize-space(/html/head/title)").get())
+    if len(parts) < 3 or not EXHIBITIONS_HEADING.fullmatch(parts[-2]) or not INSTITUTION_NAME.search(parts[-1]):
+        return
+    title_parts, publisher = parts[:-2], parts[-1]
+    event = [node for node in headings if clean(as_text(dom_text(node)) or "") == title_parts[0]
+             and node.xpath("ancestor::header[1]")]
+    if len(event) != 1:
+        return
+    header = event[0].xpath("ancestor::header[1]")[0]
+    header_titles = {clean(q.text) for node in header.xpath(".//h1 | .//h2") if (q := dom_text(node))}
+    if not set(title_parts) <= header_titles:
+        return
+    scopes = {}
+    for node in html.xpath("//section//*[self::h1 or self::h2 or self::h3]"):
+        quote = dom_text(node)
+        if quote and ARTWORK_LIST_HEADING.fullmatch(clean(quote.text)) and not node.xpath(EXCLUDED):
+            scope = node.xpath("ancestor::section[1]")[0]
+            scopes[dom_path(scope)] = scope
+    if len(scopes) != 1:
+        return
+    owner, scope = next(iter(scopes.items()))
+    common = next((node for node in reversed(header.xpath("ancestor::main | ancestor::article | ancestor::div"))
+                   if owner.startswith(dom_path(node) + "/")), None)
+    if common is None or len(common.xpath(".//header[.//h1]")) != 1:
+        return
+    metadata = [quote for node in header.xpath(".//h2 | .//h3 | .//p")
+                if not node.xpath(EXCLUDED) and (quote := dom_text(node))]
+    metadata_state = [as_text(dom_attr(node, "content") or dom_attr(node, "href") or dom_text(node)) or ""
+                      for node in common.xpath(".//*[@itemprop='eventAttendanceMode' or @itemprop='eventStatus']")]
+    if any(re.search(r"online|virtual|cancel|postpon", state, re.I) for state in metadata_state):
+        return
+    if any(re.search(r"\b(?:online|virtual|cancell?ed|postponed)\b", q.text, re.I) for q in metadata):
+        return
+    dates = [(q, dates) for q in metadata if (dates := _english_date_range(clean(q.text)))]
+    venues = [q for q in metadata if clean(q.text) not in title_parts
+              and (_STREET_VENUE.fullmatch(clean(q.text)) or venue_quote(q))]
+    # Two locations or date sets imply this is not a single physical event.
+    if len(dates) != 1 or len(venues) != 1:
+        return
+    date_quote, (start, end) = dates[0]
+    venue = venues[0]
+    findings.page_types.add("exhibition_detail")
+    findings.cite("exhibition_dates", date_quote, " — ".join(title_parts))
+    context = ClaimContext(venue, start, end, publisher)
+    seen = set()
+    for node in scope.xpath(".//p[strong and (em or i)]"):
+        if not scoped(node, owner):
+            continue
+        title = node.xpath("./em | ./i")
+        if len(title) != 1 or not (work := dom_text(title[0])) or not (caption := dom_text(node)):
+            continue
+        if not node.xpath("./br") or not re.search(r",\s*(?:c\.\s*)?[0-9]{4}\b", clean(caption.text)):
+            continue
+        key = clean(caption.text)
+        if key in seen:
+            continue
+        seen.add(key)
+        subject = clean(work.text)
+        findings.cite("identified_artworks", work, subject)
+        findings.cite("physical_location", venue, subject)
+        findings.claim(subject, "artwork", "exhibition", caption, context, physical=True, venue=clean(venue.text))
 
 
 def dom_path(element: Selector) -> str:
@@ -763,6 +854,7 @@ def parse_html(findings: Findings, html: Selector, objects: set[str], exhibition
     # An address identifies a visit surface, not the location of any displayed artwork.
     for node in html.xpath("//address[not(ancestor::script or ancestor::template or ancestor::aside)]"):
         findings.cite("physical_location", dom_text(node))
+    _gallery_checklist(findings, html, headings)
     if len(headings) != 1:
         return
     heading = headings[0]
@@ -822,6 +914,13 @@ def parse_html(findings: Findings, html: Selector, objects: set[str], exhibition
     for statement, status, tense in statements:
         if tense == "is" and ONLINE_ONLY.fullmatch(status or clean(statement.text)):
             online = statement
+    # A generic Location field alone may describe storage or an address. Use
+    # it as a display venue only when this artwork has a separate on-view flag.
+    if subject_type == "artwork" and venue is None and online is None and any(
+        tense == "is" and re.fullmatch(r"(?:currently\s+)?on (?:view|display)[.!]?", status or clean(q.text), re.I)
+        for q, status, tense in statements
+    ):
+        venue = venue_quote(one_labeled(labeled, {"location"}))
     context = claim_context(
         findings, subject, starts, ends, venue, labeled_institution(labeled),
         online=online is not None,

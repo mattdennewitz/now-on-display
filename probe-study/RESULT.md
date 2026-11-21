@@ -20,6 +20,14 @@ Three holdout sources remain unreviewable for the decision: John Natsoulas Galle
 
 Private artifacts: `.probe-captures/pilot/paired-report.md`, `.probe-captures/pilot/reference.json` (SHA-256 `b75fb9ddc32e998588fe44ac9528d1e10a716a04a6c7a94f23d49e10c7d99677`), and the private review and adjudication records alongside them.
 
+## Extraction iteration: development only
+
+Classifier `1.1.0` can connect a marked work checklist to its exhibition header's dates and venue. An artwork record can also pair a generic **Location** field with a separate explicit **On view** flag; a location or footer address alone is not a display claim.
+
+Both policies replayed the same eight development sources with unchanged request and page coverage. In the link-first arm, the new rule recovered six supported claims for one institution, Paula Cooper Gallery, from the *Six Themes* checklist. The sitemap arm did not select that detail page and remained at zero. Strict full-page matches stayed at two and one, respectively. The six claims were checked against their archived caption locators and the frozen development reference. The object-location rule passed fixture tests; this archive did not establish its real-site yield.
+
+This is development evidence, not a new policy decision. No holdout pages were rerun and no new network requests were made. Keep the access gaps explicit and freeze a fresh, independently reviewed holdout before evaluating the tuned extractor. The local [development report](../.probe-captures/pilot/development-1.1.0/report.md) is private and gitignored.
+
 ## Direct capture
 
 The private local archive at `.probe-captures/pilot/manifest.json` holds 928 response records for the frozen 24-source cohort, including redirects, access responses and one TLS failure. All 877 retained body records (873 distinct bodies) passed SHA-256 verification. The manifest SHA-256 is `00d639faead143de811927cc1c3d2c2a5779fee03e9972b90ca99082edcea1bd`.

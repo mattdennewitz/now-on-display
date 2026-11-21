@@ -20,8 +20,8 @@ from .adapters import (
 )
 from .models import Claim, Classification
 
-CLASSIFIER_VERSION = "1.0.0"
-ADAPTER_VERSION = "1"
+CLASSIFIER_VERSION = "1.1.0"
+ADAPTER_VERSION = "2"
 
 
 def _overlap(left: Claim, right: Claim) -> bool:
