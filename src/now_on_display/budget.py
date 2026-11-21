@@ -73,9 +73,10 @@ class Attempt:
 
 
 class Budget:
-    def __init__(self, store, archive, config, run_id, clock, *, reserve_samples):
+    def __init__(self, store, archive, config, run_id, clock, *, reserve_samples, collector=None):
         self.store = store
         self.archive = archive
+        self.collector = collector
         self.config = config
         self.run_id = run_id
         self.clock = clock
@@ -160,6 +161,8 @@ class Budget:
         started, reason = self._limits(hostname, phase, delay)
         if reason is not None:
             return None, reason
+        if self.collector is not None and (denial := self.collector.denial(url)) is not None:
+            return None, denial
         if self.reached != len(self.attempts):
             raise RuntimeError("request order differs from the persisted replay")
         attempt_id = self.store.reserve(
@@ -169,7 +172,15 @@ class Budget:
         if attempt_id is None:
             return None, "campaign_request_limit"
 
-        response = self.archive.get(url)
+        chosen_limit = min(_DIRECT_TIMEOUT_MS, (self.deadline - started) // timedelta(milliseconds=1))
+        if self.collector is None:
+            response = self.archive.get(url)
+        else:
+            response = self.collector.capture(
+                url, delay=delay, timeout=chosen_limit / 1000,
+                limit=min(self.config.response_byte_limit, self.config.source_byte_limit - self.used_bytes),
+                sitemap=is_sitemap,
+            )
         status = None
         headers = {}
         captured_at = None
@@ -184,15 +195,17 @@ class Budget:
             captured_at = response.captured_at
             error = response.error
             mime = headers.get("content-type", "").split(";", 1)[0].strip().lower()
-            chosen_limit = min(_DIRECT_TIMEOUT_MS, (self.deadline - started) // timedelta(milliseconds=1))
+            charged = min(getattr(response, "decoded_bytes_read", response.bytes),
+                          self.config.response_byte_limit, self.config.source_byte_limit - self.used_bytes)
             elapsed = min(response.elapsed_ms, chosen_limit)
             if response.elapsed_ms > chosen_limit:
                 status = None
                 error = "deadline" if chosen_limit < _DIRECT_TIMEOUT_MS else "timeout"
+                size = charged
             elif error is not None:
-                size = min(response.bytes, self.config.response_byte_limit, self.config.source_byte_limit - self.used_bytes)
+                size = charged
             elif status == 206:
-                size = min(response.bytes, self.config.response_byte_limit, self.config.source_byte_limit - self.used_bytes)
+                size = charged
                 error = "incomplete_response"
             elif not is_sitemap and (
                 mime in _ASSET_TYPES or mime.startswith(("image/", "audio/", "video/", "font/"))

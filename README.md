@@ -50,6 +50,19 @@ Use `--state PATH` before the subcommand to keep state somewhere other than `.pr
 
 The same state and campaign resume without resetting the budgets; use `replay --campaign NAME` for a fresh run. Each policy stores attempts, snapshots, and evidence in its own SQLite state directory. Exit `2` means invalid input; exit `3` means the capture gate or comparison is inconclusive, a run was incomplete, or a writer already holds the state lock. The included research archive is intentionally gated: no network or paid collection is available through this CLI.
 
+### Collecting an authorized replay archive
+
+Use the separate capture command only after authorizing public collection. The pilot uses the frozen 24 sources and the contact and caps in `probe-study/capture.toml`. Direct collection sends only public GETs, honors robots, enforces hostname pacing and cooldowns, and uses neither a browser nor paid providers:
+
+```sh
+umask 077
+.venv/bin/python -m now_on_display.capture \
+  --cohort probe-study --config probe-study/capture.toml \
+  --output .probe-captures/pilot --source-limit 24
+```
+
+Keep the gitignored output directory private. Repeating the command with the same inputs resumes capture without refetching recorded URLs; the completed manifest is immutable. `manifest.json` and its hashed `bodies/` directory are replay input; `review-index.json` lists the captured pages and access outcomes without showing arm membership or classifications. Both independent reviewers need the archive. Adjudicate their inventory into `reference.json` beside the capture manifest before invoking `nod-probe replay --corpus .probe-captures/pilot --config probe-study/capture.toml`.
+
 ## Gallery footprint tiers
 
 | Size Tier | Organizations | Classification |

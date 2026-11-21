@@ -61,6 +61,7 @@ class Capture(Record):
     bytes: int = Field(ge=0)
     provenance: str | dict = Field(min_length=1)
     elapsed_ms: int = Field(default=0, ge=0)
+    decoded_bytes_read: int | None = Field(default=None, ge=0)
 
     @field_validator("headers")
     @classmethod
@@ -85,6 +86,8 @@ class Capture(Record):
             raise ValueError("a transport failure needs a recorded error")
         if bool(self.body_path) != bool(self.sha256) or (self.bytes and not self.sha256):
             raise ValueError("capture body needs a path, hash and byte count")
+        if self.decoded_bytes_read is not None and self.decoded_bytes_read < self.bytes:
+            raise ValueError("read-byte accounting cannot be smaller than the retained body")
         if self.status is not None and 200 <= self.status < 300 and self.status != 204:
             if not self.error and not self.body_path:
                 raise ValueError("a complete successful capture needs a verified body")
@@ -147,6 +150,10 @@ class ArchivedResponse:
     @property
     def bytes(self):
         return self.capture.bytes
+
+    @property
+    def decoded_bytes_read(self):
+        return self.capture.decoded_bytes_read if self.capture.decoded_bytes_read is not None else self.bytes
 
     def read_body(self, limit: int) -> bytes:
         if self.bytes > limit:

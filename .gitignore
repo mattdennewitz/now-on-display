@@ -2,6 +2,7 @@
 .env.*
 .venv/
 .probe-state/
+.probe-captures/
 probe.local.toml
 __pycache__/
 *.egg-info/

@@ -84,16 +84,18 @@ class Page:
 
 
 class _Probe:
-    def __init__(self, store, archive, config, source, policy, run_id, clock):
+    def __init__(self, store, archive, config, source, policy, run_id, clock, collector=None):
         self.store = store
         self.config = config
         self.source = source
         self.run_id = run_id
         self.clock = clock
         self.families_enabled = policy == "sitemap-families"
+        self.classify_pages = collector is None
         self.budget = Budget(
             store, archive, config, run_id, clock,
             reserve_samples=config.sample_reserve if self.families_enabled else 0,
+            collector=collector,
         )
         self.entry = source["entry_url"]
         self.origin_roots = {origin(self.entry): self.entry}
@@ -303,7 +305,7 @@ class _Probe:
             return None
         page.fetched = True
         page.request_index = page.request_index or attempt.index
-        if classify_page:
+        if classify_page and self.classify_pages:
             page.classification = self._classify(attempt)
         self._page_state(url, page)
         if page.final_url != url:
@@ -543,8 +545,8 @@ class _Probe:
         }
 
 
-def run_arm(store, archive, config, policy, campaign_id):
-    """Execute or resume one policy with its own store and deterministic clock."""
+def run_arm(store, archive, config, policy, campaign_id, collector=None):
+    """Execute an archive policy, optionally filling it in an authorized collection run."""
     if policy not in {"link-first", "sitemap-families"}:
         raise ValueError("unknown replay policy")
     clock = ReplayClock(datetime.fromisoformat(store.campaign_time(campaign_id)))
@@ -555,7 +557,7 @@ def run_arm(store, archive, config, policy, campaign_id):
         result = store.strategy(run_id)
         if result is None:
             clock.now = datetime.fromisoformat(store.run_started_at(run_id))
-            probe = _Probe(store, archive, config, source, policy, run_id, clock)
+            probe = _Probe(store, archive, config, source, policy, run_id, clock, collector)
             diagnostic = None
             try:
                 status, reason = probe.execute()
@@ -571,11 +573,11 @@ def run_arm(store, archive, config, policy, campaign_id):
     return results
 
 
-def run_arms(jobs):
-    """Run all replay arms under one normal Scrapy/Twisted process lifecycle.
+def run_arms(jobs, *, on_result=None):
+    """Run the jobs under one normal Scrapy/Twisted process lifecycle.
 
-    Offline targets are admitted and read by Budget.target's archive transport. No
-    Scrapy Requests enter the downloader, and this runner has no download handlers.
+    The scheduler admits every target before either reading its immutable archive
+    response or invoking an explicit collector. Scrapy has no download handlers.
     """
     from scrapy import Spider, signals
     from scrapy.crawler import CrawlerProcess
@@ -596,7 +598,10 @@ def run_arms(jobs):
         def replay(self):
             try:
                 for job in jobs:
-                    results.append(run_arm(*job))
+                    records = run_arm(*job)
+                    results.append(records)
+                    if on_result is not None:
+                        on_result(job, records)
             except Exception as exc:
                 errors.append(exc)
 
@@ -610,5 +615,5 @@ def run_arms(jobs):
     if errors:
         raise errors[0]
     if len(results) != len(jobs):
-        raise RuntimeError("offline Scrapy process stopped before replaying all arms")
+        raise RuntimeError("Scrapy process stopped before all crawl jobs completed")
     return results
