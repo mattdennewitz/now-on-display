@@ -1,6 +1,22 @@
 # Offline crawl probe: real-cohort gate
 
-**Inconclusive. The matched holdout was not run, and neither policy was adopted.** The retained archive has zero verified replay responses for the frozen cohort. There is no linked inventory for two independent reviewers to adjudicate. Missing material is not evidence that a site disclosed nothing or blocked access.
+**No policy decision yet.** Direct collection finished for the frozen 24-source cohort. The private local archive at `.probe-captures/pilot/manifest.json` holds 928 response records, including redirects, access responses and one TLS failure. All 877 retained body records (873 distinct bodies) passed SHA-256 verification. The manifest SHA-256 is `00d639faead143de811927cc1c3d2c2a5779fee03e9972b90ca99082edcea1bd`.
+
+| Split | Kind | Frozen sources | Sources with captured pages for review |
+| --- | --- | ---: | ---: |
+| Development | Museum | 4 | 3 |
+| Development | Gallery | 4 | 4 |
+| Holdout | Museum | 8 | 8 |
+| Holdout | Gallery | 8 | 7 |
+
+- **John Natsoulas Gallery (holdout):** the frozen entry returned `301` to `https://natsoulas.com/`; that is a different origin and the capture policy did not follow it.
+- **The Fralin Museum of Art (development):** `robots.txt` returned `403`; collection did not fetch the entry.
+
+The gitignored `.probe-captures/pilot/review-index.json` lists archived pages and these gaps without arm membership. Two independent reviewers still need to traverse the archive and freeze the adjudicated `reference.json` against the manifest. The held-out gap can affect adoption; do not claim a policy winner without resolving it. Verified the offline CLI reports an inconclusive gate without classifying holdout pages or running either replay arm. No paid services were used.
+
+## Original research archive gate
+
+Before direct collection, the retained research archive had zero verified replay responses for the frozen cohort. There was no linked inventory for two independent reviewers to adjudicate. Missing material was not evidence that a site disclosed nothing or blocked access.
 
 | Split | Kind | Institutions | Canonical sources | Hosts | Unreviewable institutions |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -21,4 +37,4 @@ Reproduce the gate (exit `3` is expected):
 
 The offline acceptance suite passed 45 tests. To render the per-method counts for the 15 hand-labeled classification cases, run `.venv/bin/python -m pytest tests/probe/test_classification.py -q -s -k fixture_gate`. The fixture counts are not holdout accuracy.
 
-To reopen the experiment, supply a permitted archive for these same sources with observed timestamps, target statuses, relevant headers, and hashed decoded bodies covering robots, entry/redirect, and linked evidence routes. Freeze the independently adjudicated holdout against that manifest before comparing arms. Until then, the [rubric](CLAIM_RUBRIC.md) and linked synthetic fixtures validate mechanics only. This run made no public target or paid requests.
+The [rubric](CLAIM_RUBRIC.md) and linked synthetic fixtures validate mechanics only. The original research archive audit made no public target or paid requests.
