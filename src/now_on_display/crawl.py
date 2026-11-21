@@ -453,6 +453,7 @@ class _Probe:
                 page = self.pages[url]
                 if self.families_enabled and not page.listing:
                     continue
+                visited.add(url)
                 attempt = self._fetch_page(url, "discovery", classify_page=not self.families_enabled)
                 if attempt is not None:
                     visited.add(attempt.row["final_url"])

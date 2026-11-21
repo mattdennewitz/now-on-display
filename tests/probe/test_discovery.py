@@ -276,3 +276,35 @@ def test_resume_frozen_samples_reuses_snapshot_without_contaminating_inventory(t
     with Store(tmp_path / "uninterrupted") as store:
         complete, = _run(store, RecordingArchive(corpus), "sitemap-families", config)
     assert resumed == complete
+
+
+@pytest.mark.parametrize("policy", ["link-first", "sitemap-families"])
+def test_redirect_aliases_in_listing_cycle_are_only_walked_once(tmp_path, monkeypatch, policy):
+    corpus = Corpus(tmp_path / "corpus")
+    host = "https://museum.example"
+    a, b = host + "/collection-a", host + "/collection-b"
+    final_a, final_b = host + "/a", host + "/b"
+    corpus.source(host)
+    corpus.response(host + "/robots.txt", 404)
+    corpus.response(host + "/sitemap.xml", 404)
+    corpus.response(host + "/", 200, f'<h1>Index</h1><a href="{a}">Collection</a>')
+    corpus.response(a, 301, headers={"location": final_a})
+    corpus.response(b, 301, headers={"location": final_b})
+    corpus.response(final_a, 200, f'<a href="{b}">Collection</a>')
+    corpus.response(final_b, 200, f'<a href="{a}">Collection</a>')
+    corpus.freeze()
+    visited = Counter()
+    original = crawl.html_links
+
+    def links(body, content_type):
+        visited[body] += 1
+        if visited[body] > 1:
+            pytest.fail("discovery loop walked the same redirect target more than once")
+        return original(body, content_type)
+
+    monkeypatch.setattr(crawl, "html_links", links)
+    with Store(tmp_path / "state") as store:
+        result, = _run(store, RecordingArchive(corpus), policy)
+    assert result["status"] == "completed"
+    assert result["pages"][a]["final_url"] == final_a
+    assert result["pages"][b]["final_url"] == final_b
