@@ -1,5 +1,23 @@
 # Offline crawl probe: real-cohort gate
 
+## Fresh holdout: classifier 1.1.0
+
+**Inconclusive. Neither policy produced a supported current display assertion.** Both ran offline on 16 previously unused sources (eight museums and eight galleries), with the same 40-request and 20 MiB limits per source. The frozen selection excluded prior institutions, hosts, and known template groups; the new capture shares no URL or body hash with the old capture. Two policy-blind AI review passes and adjudication preceded replay. The resulting bounded reference identified current-at-capture evidence at six institutions, not verified present-day status.
+
+| Result | Follow links | Sitemap plus samples |
+| --- | ---: | ---: |
+| Replay requests | 289 | 254 |
+| Reviewed useful pages found (of 249) | 236 | 207 |
+| Reviewed useful pages fetched | 201 | 69 |
+| Useful pages fully interpreted | 27 | 9 |
+| Institutions credited for current physical display | 0 | 0 |
+
+Both arms fetched the Resnick–Passlof Foundation's *Earth, Elephant, New Bride* page without extracting a claim. The exhibition page names all three paintings and their physical display; the development fix only handles a particular checklist layout. Link-first also fetched the S.M.A.K. homepage but missed the named artworks under **Artworks collection now on show**. The sitemap arm fetched that homepage during discovery but did not select it for interpretation. Interpretation was the largest first loss for link-first (174 pages); sampling was the largest first loss for the sitemap arm (137 pages). No attempted URL missed the archive and no positive claims required post-run adjudication.
+
+Only seven sources had enough archived evidence for a bounded review. Six had no usable entry because of robots denial or an unavailable robots policy, origin redirects, or TLS failure. Three others lacked usable current work-level coverage. The missing evidence prevents ruling out a different policy outcome; absence of an extracted claim is not evidence that nothing was on display. Keep link-first as the diagnostic baseline, not an adopted winner. Develop and verify extraction of explicit named-work prose and explicitly labeled on-view lists before collecting another holdout. Handle official canonical redirects as a separate, narrowly tested acquisition problem; do not bypass robots, TLS verification, or access restrictions.
+
+The [private paired report](../.probe-captures/holdout-v2/paired-report.md) is backed by 445 response records and 422 verified retained bodies. Frozen cohort SHA-256: `75464e7f9f770200b93c34db3e85eea2cccafa5149d0d666ee865c6c5a024cee`; archive: `b6c8cbb9bb8c6c1c748364a62598710f0239fb39fa39c190ab63c63ff1b23af9`; adjudicated reference: `2d92dabe881a9e72514a7cb297deee0b195055e9a5ae6c394a0ee8974d688919`; replay JSON: `177a204096479d29566edf49bb25007d46a4d60031e07c71392afedc87724c6e`.
+
 ## Matched offline replay
 
 **Inconclusive; neither policy was adopted.** After two independent AI review passes and adjudication, both policies ran on the same frozen captures for all 24 sources. Thirteen of the 16 holdout sources could be reviewed, and the reference identified current-at-capture physical display evidence for ten holdout institutions. Neither automated policy reported a supported current display claim. That is a missed opportunity, not a finding that nothing was on display.
