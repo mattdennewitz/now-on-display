@@ -1,5 +1,31 @@
 # Offline crawl probe: real-cohort gate
 
+## Breadth diagnostic: eight new institutions
+
+Classifier `1.2.0`, unchanged. On November 21, 2026 UTC, we captured four museums and four galleries on hosts not used in either prior probe, then replayed both policies offline on the same archive. Each arm had 20 requests, 20 MiB, and a 150-second simulated deadline per source, with a 2 MiB per-response cap. This was a review of selected examples, not an independently reviewed holdout or a basis for choosing a policy.
+
+| Across eight institutions | Follow links | Sitemap plus samples |
+| --- | ---: | ---: |
+| Replay requests | 95 | 100 |
+| Distinct pages fetched, summed by source | 79 | 63 |
+| Distinct pages classified, summed by source | 79 | 50 |
+| Positive physical-display claims emitted | 0 | 0 |
+| Institutions blocked at entry | 2 | 2 |
+
+| Institution | Where the probe failed or correctly stopped |
+| --- | --- |
+| Rijksmuseum | **Interpretation and sampling.** Link-first classified seven object records; six explicitly said “On display in” with a room code, and none produced a claim. [*Cabinet*](https://www.rijksmuseum.nl/en/collection/object/Cabinet--412dec5b7f084fa005ae8ba5d4fab593) has a title, object number, and `On display in 2.23` in a button. The sitemap arm discovered all six but selected none; six sitemap files also exceeded the response cap. *Poster for Delft Salad Oil* had no display badge; its display status remains unknown. |
+| Cleveland Museum of Art | **Interpretation and sampling.** Link-first classified [*Ten Kings of Hell*](https://www.clevelandart.org/exhibitions/ten-kings-hell-afterlife-medieval-korea) as `unknown` despite the October 11, 2026–January 3, 2027 dates, `003 Special Exhibition Hall`, and text naming *Fourth King of Hell*, *Knife Sheath*, and *Kṣitigarbha Bodhisattva* as included. The sitemap arm discovered but did not select it. It did select [an ended exhibition](https://www.clevelandart.org/exhibitions/medieval-treasures-munster-cathedral) with a **Featured Art** section; those names are not evidence of current display. |
+| Pace Gallery | **Page parsing and sampling.** Link-first fetched [*Transition*](https://www.pacegallery.com/exhibitions/elmgreen-dragset-transition/), whose exhibition article identifies the installation, 508 and 510 West 25th Street in New York, and November 6, 2026–January 16, 2027. The current parser nests the main article inside `nav` despite the closing `</nav>` before it in the source; the extractor excludes that subtree. The page produced no claim. The sitemap arm did not select it. The evidence places the work at the exhibition, not at a specific one of the two addresses. |
+| Irish Museum of Modern Art | **Request allocation.** The [exhibition index](https://imma.ie/exhibitions/) links to three dated highlights including *A Sea for Borrowed Time*. Neither arm fetched those details. Link-first spent 15 of its 20 requests on collection items; the sitemap arm fetched the index for discovery but did not classify it. The listing confirms shows, not specific works. |
+| National Gallery of Art (Vilnius) | **Insufficient work-level evidence.** The [collection overview](https://www.ndg.lt/collection.aspx) describes the permanent display, and the [object record for *The Past*](https://www.ndg.lt/collection/artworks/ferdynand-ruszczyc.aspx) describes the painting without saying it is on view. Do not join those facts into a claim. |
+| Lisson Gallery and The Front (New Orleans) | **Entry access.** Both arms stopped at a cross-origin `301`: `www.lissongallery.com` → `lisson.com`, and `www.nolafront.org` → `nolafront.org`. No content pages were fetched. |
+| Locust Projects | **Discovery and timing.** The [homepage](https://www.locustprojects.org/) links to a current show on the bare hostname; both arms rejected that link as an unrelated origin. Both also hit the deadline before fetching the same-origin **Current Exhibitions** index, with a 30-second crawl delay. No conclusion about individual works. |
+
+**Next:** First, bind an explicit display badge to a single object title and identifier, and keep missing badges unknown. Then recover the scoped exhibition article and bind only explicitly named works to its dates and physical venue. Use past shows, footer addresses, and artist or sales inventory as negative controls. Separately, reserve requests for current exhibition detail before bulk collection pages, and verify and seed official canonical hosts before a new capture; keep robots, TLS, and access restrictions intact. Recheck the fixes here, then freeze an untouched holdout.
+
+[Private archive manifest](../.probe-captures/breadth-v1/manifest.json) (157 response records, 140 verified retained bodies): `b9026a41a1a94dc8229c3a0f11424e116f8e2345966d11ee61072bb3082b65d5`. [Frozen cohort](../.probe-captures/breadth-v1-input/manifest.json): `9057335f8acf1fa4be17eeb04b94bfacc9225f4499c4c5199abaaeb06e99a74b`. [Replay details](../.probe-captures/breadth-v1/diagnostic-replay.json): `f6ec4f1da5694b0956604cf71764ab5d3b62cf63041428dbf01009a83fa93c3e`. The [replay script](../.probe-captures/breadth-replay.py) verified body hashes and blocked outbound I/O; neither replay attempted a URL missing from the archive.
+
 ## Development diagnostic: classifier 1.2.0
 
 The extractor now connects explicit named works in exhibition prose to the same event's dated physical venue. It also reads artwork cards under an explicit “now on show” label on an institution's landing page, without treating other links, archive listings, or online exhibitions as physical display.
