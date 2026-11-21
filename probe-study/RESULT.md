@@ -1,5 +1,19 @@
 # Offline crawl probe: real-cohort gate
 
+## Development diagnostic: classifier 1.2.0
+
+The extractor now connects explicit named works in exhibition prose to the same event's dated physical venue. It also reads artwork cards under an explicit “now on show” label on an institution's landing page, without treating other links, archive listings, or online exhibitions as physical display.
+
+| On the opened archive | Follow links | Sitemap plus samples |
+| --- | ---: | ---: |
+| Replay requests (unchanged) | 289 | 254 |
+| Supported display claims, before → after | 0 → 9 | 0 → 3 |
+| Credited institutions, before → after | 0 → 2 | 0 → 1 |
+
+Both policies recovered three named paintings at the Resnick–Passlof Foundation. Link-first also recovered six explicitly on-show records at S.M.A.K.; sitemap sampling still did not select that page for interpretation. All nine unique candidate claims were checked against archived locators and the frozen review. Full-page interpretation counts stayed at 27 and 9; the improvement is in claim extraction, not broader coverage.
+
+These are development results: this archive was opened and used to design the rules. The original holdout report and reference were left unchanged, and replay made no new live requests. Next, test more structurally different examples and improve permitted capture coverage before freezing another independent holdout. [Private diagnostic report](../.probe-captures/holdout-v2/opened-development-1.2.0-report.md)
+
 ## Fresh holdout: classifier 1.1.0
 
 **Inconclusive. Neither policy produced a supported current display assertion.** Both ran offline on 16 previously unused sources (eight museums and eight galleries), with the same 40-request and 20 MiB limits per source. The frozen selection excluded prior institutions, hosts, and known template groups; the new capture shares no URL or body hash with the old capture. Two policy-blind AI review passes and adjudication preceded replay. The resulting bounded reference identified current-at-capture evidence at six institutions, not verified present-day status.

@@ -14,6 +14,7 @@ from urllib.parse import urljoin, urlsplit
 from scrapy import Selector
 
 from .models import AssertionType, Claim, Evidence, EvidenceField, PageType, SubjectType
+from .urls import origin
 
 OMEKA_CONTEXT = re.compile(r"^https?://(?:www\.)?omeka\.org/s/vocabs/o(?:[/#]|$)")
 IIIF_CONTEXT = {"http://iiif.io/api/presentation/3/context.json", "https://iiif.io/api/presentation/3/context.json"}
@@ -849,12 +850,183 @@ def html_exhibition(
                                physical=context.venue is not None, venue=as_text(context.venue))
 
 
+_CURRENT_WORKS = re.compile(
+    r"(?:collection artworks|artworks collection|artworks|works)(?: (?:currently|now))? on (?:view|show|display)",
+    re.I,
+)
+_PROSE_MEMBERS = re.compile(
+    r"(?P<event>.+?) brings together (?P<count>two|three|four|five|six) "
+    r"[^—]{0,180}\b(?:works|paintings|sculptures|drawings|photographs)\s*—\s*(?P<list>[^—]+)\s*—"
+    r"(?:\s*for the first time)?\s*(?:[.!?]|$)", re.I,
+)
+_WORK_AND_YEAR = re.compile(
+    r"(?P<title>[^()]{1,140}?)\s*\([0-9]{4}\)(?:\s+on loan from [^,()]+)?", re.I,
+)
+_PROSE_FLOOR = re.compile(
+    r"(?P<event>.+?) is located on the (?P<floor>ground|first|second|third|fourth|fifth) floor "
+    r"of (?:the )?(?P<venue>[^.!?]{1,130})[.!?]", re.I,
+)
+_NONDISPLAY = re.compile(
+    r"\b(?:online|virtual|cancell?ed|postponed)\b|OnlineEventAttendanceMode|EventCancell?ed|EventPostponed", re.I,
+)
+
+
+def _page_publisher(html: Selector) -> Citation | None:
+    names = html.xpath('/html/head/meta[@property="og:site_name"]')
+    return dom_attr(names[0], "content") if len(names) == 1 else None
+
+
+def _event_key(text: str) -> str:
+    # Oxford commas and a final conjunction are presentation, not event IDs.
+    return " ".join(token for token in re.findall(r"\w+", text.casefold()) if token != "and")
+
+
+def _prose_exhibition(findings: Findings, html: Selector, publisher: Citation) -> None:
+    site = clean(publisher.text)
+    if not INSTITUTION_NAME.search(site):
+        return
+    sections = html.xpath("//main/article/section[1]")
+    if len(sections) != 1 or sections[0].xpath(EXCLUDED):
+        return
+    section = sections[0]
+    headings = [node for node in section.xpath(".//h1 | .//h2 | .//h3") if not node.xpath(EXCLUDED)]
+    if len(headings) != 1 or not (heading := dom_text(headings[0])):
+        return
+    title = clean(heading.text)
+    page_title = html.xpath("normalize-space(/html/head/title)").get()
+    expected = re.split(r"\s+[—–-]\s+", page_title)
+    if expected != [title, site] or _NONDISPLAY.search(title):
+        return
+    status = section.xpath(".//*[@itemprop='eventAttendanceMode' or @itemprop='eventStatus']")
+    if any(_NONDISPLAY.search(as_text(dom_attr(n, "content") or dom_attr(n, "href") or dom_text(n)) or "")
+           for n in status):
+        return
+    for document, path in html_documents(html):
+        for record, record_path in unpack(document, path):
+            if is_exhibition(record, prop(record, record_path, "name")) and any(
+                _NONDISPLAY.search(q.text)
+                for q in prop_quotes(record, record_path, ("eventAttendanceMode", "eventStatus"))
+            ):
+                return
+    paragraphs = [q for n in section.xpath(".//p") if not n.xpath(EXCLUDED) and (q := dom_text(n))]
+    active_dates = {d: q for q in paragraphs if (d := _english_date_range(clean(q.text)))}
+    if len(active_dates) != 1:
+        return
+    event = _event_key(title)
+    venue = None
+    for paragraph in paragraphs:
+        text = clean(paragraph.text)
+        match = _PROSE_FLOOR.match(text)
+        if not match or _event_key(match["event"]) != event:
+            continue
+        target = match["venue"]
+        if target.casefold() != site.casefold() and not (
+            target.casefold() == site.rsplit(" ", 1)[-1].casefold() and INSTITUTION_NAME.fullmatch(target)
+        ):
+            return
+        if venue is not None:
+            return
+        venue = Citation(text[:match.end()], paragraph.location), f"{site}, {match['floor'].lower()} floor"
+    if venue is None:
+        return
+    (start, end), dates = next(iter(active_dates.items()))
+    venue_quote_, venue_name = venue
+    context = ClaimContext(venue_quote_, start, end, site)
+    for paragraph in paragraphs:
+        text = clean(paragraph.text)
+        match = _PROSE_MEMBERS.match(text)
+        if not match or _event_key(match["event"]) != event or _NONDISPLAY.search(match[0]):
+            continue
+        parts = re.split(r",\s+(?:and\s+)?|\s+and\s+(?![^()]*\))", match["list"])
+        works = [_WORK_AND_YEAR.fullmatch(p.strip()) for p in parts]
+        count = ("two", "three", "four", "five", "six").index(match["count"].lower()) + 2
+        if len(works) != count or not all(works):
+            continue
+        titles = [work["title"] for work in works if work]
+        if len(set(titles)) != count:
+            continue
+        findings.page_types.add("exhibition_detail")
+        for work in titles:
+            findings.cite("identified_artworks", Citation(work, paragraph.location), work)
+            findings.cite("physical_location", venue_quote_, work)
+            findings.cite("exhibition_dates", dates, work)
+            findings.claim(work, "artwork", "exhibition", paragraph, context, physical=True, venue=venue_name)
+
+
+def _current_collection(findings: Findings, html: Selector, publisher: Citation, objects: set[str]) -> None:
+    # An unqualified "here" can refer to the institution on its landing
+    # page, not a subpage about an external show or a historical post.
+    if not re.fullmatch(r"/(?:[a-z]{2}(?:-[a-z]{2})?/?)?", urlsplit(findings.url).path, re.I):
+        return
+    site = clean(publisher.text)
+    title = html.xpath("normalize-space(/html/head/title)").get()
+    if _NONDISPLAY.search(title):
+        return
+    if not venue_quote(publisher):
+        # Require a physical museum identity in the head when the publisher is
+        # only an initialism. Preserve the spelling from the institutional title.
+        compact = re.sub(r"[^A-Za-z]", "", site)
+        suffix = re.split(r"\s+[—–-]\s+", title)[-1]
+        if (not compact.isascii() or not compact.isupper() or not 2 <= len(compact) <= 8
+                or re.sub(r"[^A-Za-z]", "", suffix) != compact
+                or not re.search(r"\bmuseum\b", title, re.I)):
+            return
+        site = suffix
+        publisher = Citation(title, "/html/head/title")
+    base = origin(findings.url)
+    seen = set()
+    for heading in html.xpath("//h1 | //h2 | //h3"):
+        status = dom_text(heading)
+        if not status or not _CURRENT_WORKS.fullmatch(clean(status.text)) or heading.xpath(EXCLUDED + " | ancestor::article"):
+            continue
+        # Section headers may have up to two presentational wrappers. Only
+        # cross wrappers containing no other textual content besides the label.
+        marker = heading
+        for _ in range(2):
+            parents = marker.xpath("parent::div")
+            if not parents or clean(as_text(dom_text(parents[0])) or "") != clean(status.text):
+                break
+            marker = parents[0]
+        containers = marker.xpath("following-sibling::*[1][self::ul or self::ol or self::div]")
+        if not containers or containers[0].xpath(".//h1 | .//h2 | .//h3"):
+            continue
+        if any(_NONDISPLAY.search(q.text) for node in containers[0].xpath("./p | ./div/p")
+               if (q := dom_text(node))):
+            continue
+        for link in containers[0].xpath(".//a[@href]"):
+            if link.xpath(EXCLUDED):
+                continue
+            try:
+                href = urljoin(findings.url, link.attrib["href"])
+                if href not in objects or href in seen or origin(href) != base:
+                    continue
+            except ValueError:
+                continue
+            titles = link.xpath("./em | ./i | ./span[contains(concat(' ', normalize-space(@class), ' '), ' italic ')]")
+            if len(titles) != 1 or not (work := dom_text(titles[0])) or not (record := dom_text(link)):
+                continue
+            subject = clean(work.text)
+            if len(subject) > 140 or _NONDISPLAY.search(subject):
+                continue
+            seen.add(href)
+            findings.page_types.add("collection_index")
+            findings.cite("explicit_display_status", status, subject)
+            findings.cite("identified_artworks", work, subject)
+            findings.cite("physical_location", publisher, subject)
+            cite = Citation(f"{status.text}\n{record.text}", f"{status.location} | {record.location}")
+            findings.claim(subject, "artwork", "on_view", cite, ClaimContext(institution=site), physical=True, venue=site)
+
+
 def parse_html(findings: Findings, html: Selector, objects: set[str], exhibitions: set[str]) -> None:
     headings = [node for node in html.xpath("//h1") if not node.xpath(EXCLUDED)]
     # An address identifies a visit surface, not the location of any displayed artwork.
     for node in html.xpath("//address[not(ancestor::script or ancestor::template or ancestor::aside)]"):
         findings.cite("physical_location", dom_text(node))
     _gallery_checklist(findings, html, headings)
+    if publisher := _page_publisher(html):
+        _prose_exhibition(findings, html, publisher)
+        if objects:
+            _current_collection(findings, html, publisher, objects)
     if len(headings) != 1:
         return
     heading = headings[0]

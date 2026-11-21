@@ -2,12 +2,19 @@
 
 from collections import Counter, defaultdict
 from datetime import date
+import re
 
 from .urls import origin
 
 
 def name_key(text):
     return " ".join(text.casefold().split())
+
+
+def _institution_key(text):
+    # Normalize only presentation variants; never match by hostname or a
+    # shortened name. Multiple records sharing the result stay ambiguous.
+    return name_key(re.sub(r"\s+&\s+", " and ", text))
 
 
 def _applicability(claim, captured_at):
@@ -61,7 +68,7 @@ def enrich(result):
     claims, routes, unresolved = [], [], []
     names = {}
     for institution in result["institutions"]:
-        names.setdefault(name_key(institution["name"]), []).append(institution["id"])
+        names.setdefault(_institution_key(institution["name"]), []).append(institution["id"])
     snapshots = {}
     for url, page in sorted(result["pages"].items()):
         parsed = page.get("classification") or {}
@@ -76,7 +83,7 @@ def enrich(result):
                 snapshots[key][2] = True
     for (url, request_index), (parsed, captured_at, selected) in snapshots.items():
         for claim in parsed.get("claims", []):
-            institutions = names.get(name_key(claim.get("institution") or ""), [])
+            institutions = names.get(_institution_key(claim.get("institution") or ""), [])
             row = {
                 **claim, "url": url, "observed_at": captured_at,
                 "applicability": _applicability(claim, captured_at),
