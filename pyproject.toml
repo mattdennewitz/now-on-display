@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "now-on-display"
+version = "0.1.0"
+description = "Offline matched-budget crawl probe for display evidence"
+requires-python = ">=3.12"
+dependencies = [
+    "Scrapy>=2.13,<3",
+    "pydantic>=2.10,<3",
+    "defusedxml>=0.7,<1",
+    "protego>=0.4,<1",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10"]
+
+[project.scripts]
+nod-probe = "now_on_display.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
