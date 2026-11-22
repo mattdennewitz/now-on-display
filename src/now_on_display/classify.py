@@ -4,9 +4,13 @@ from collections import defaultdict
 from datetime import date
 from email.message import Message
 
+from html5lib import HTMLParser, getTreeBuilder
 from scrapy import Selector
 
 from .adapters import (
+    EXCLUDED,
+    NAVIGATION,
+    NON_CONTENT,
     Findings,
     html_documents,
     html_links,
@@ -20,8 +24,34 @@ from .adapters import (
 )
 from .models import Claim, Classification
 
-CLASSIFIER_VERSION = "1.2.0"
-ADAPTER_VERSION = "3"
+CLASSIFIER_VERSION = "1.3.0"
+ADAPTER_VERSION = "4"
+
+_MAIN_LANDMARKS = '//main[not(@role) or @role="main"] | //*[@role="main" and not(self::main)]'
+
+
+def _html_selector(text: str, mime: str) -> Selector:
+    html = Selector(text=text, type="html")
+    if mime != "text/html":
+        return html
+    landmarks = [node for node in html.xpath(_MAIN_LANDMARKS) if not node.xpath(NON_CONTENT)]
+    if len(landmarks) != 1 or not landmarks[0].xpath(NAVIGATION):
+        return html
+    # A malformed end tag can leave a main landmark under nav in libxml's
+    # recovery tree. Require the HTML5 tree to put that same landmark outside
+    # chrome; it is not permission to inspect the contents of navigation.
+    repaired = Selector(
+        root=HTMLParser(tree=getTreeBuilder("lxml"), namespaceHTMLElements=False).parse(text, scripting=True).getroot(),
+        type="html",
+    )
+    visible = [node for node in repaired.xpath(_MAIN_LANDMARKS) if not node.xpath(EXCLUDED)]
+    if len(visible) == 1:
+        old, new = landmarks[0], visible[0]
+        title = "normalize-space(string((.//h1)[1]))"
+        if (old.root.tag == new.root.tag and all(old.attrib.get(attr) == new.attrib.get(attr) for attr in ("id", "role"))
+                and old.xpath(title).get() == new.xpath(title).get()):
+            return repaired
+    return html
 
 
 def _overlap(left: Claim, right: Claim) -> bool:
@@ -76,7 +106,7 @@ def classify(url: str, body: bytes, content_type: str) -> Classification:
             text = body.decode(encoding, errors="replace")
         except LookupError:
             text = body.decode("utf-8-sig", errors="replace")
-        html = Selector(text=text.replace("\x00", "\ufffd"), type="html")
+        html = _html_selector(text.replace("\x00", "\ufffd"), mime)
         discovered_omeka, objects, exhibitions = html_links(findings, html)
         documents.extend(html_documents(html))
         if discovered_omeka:
@@ -94,7 +124,7 @@ def classify(url: str, body: bytes, content_type: str) -> Classification:
         if not iiif:
             parse_schema(findings, value, path)
     if html is not None:
-        parse_html(findings, html, objects, exhibitions)
+        parse_html(findings, html, objects, exhibitions, documents)
     page_types = findings.page_types
     if page_types & {"object_detail", "exhibition_detail", "collection_index", "exhibition_index"}:
         page_types.discard("visit_location")

@@ -4,6 +4,7 @@ import hashlib
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import datetime
+from heapq import heappop, heappush
 from urllib.parse import urljoin, urlsplit
 from xml.etree.ElementTree import ParseError
 
@@ -13,8 +14,8 @@ from protego import Protego
 from .budget import Attempt, Budget, ReplayClock
 from .classify import CLASSIFIER_VERSION, classify
 from .discovery import (
-    group_pages, html_links, is_asset, json_links, looks_like_sitemap, path_variant,
-    select_samples, sitemap_members, subtree, topics, url_topics,
+    exhibition_priority_allowed, group_pages, html_links, is_asset, json_links, looks_like_sitemap,
+    path_variant, select_samples, sitemap_members, subtree, topics, url_topics,
 )
 from .strategy import enrich
 from .urls import canonical_url, origin
@@ -23,6 +24,9 @@ _REDIRECTS = {301, 302, 303, 307, 308}
 _BASELINE_TOPICS = {"collection", "exhibition", "object", "api"}
 _EXTERNAL_TOPICS = {"collection", "exhibition", "api"}
 _RECOGNIZED_TOPICS = {"collection", "exhibition", "object", "visit"}
+# The optional link-first lane competes for the ordinary discovery budget.
+# Leave sitemap inventory order, the sample reserve, and family exploration alone.
+_CURRENT_LINK_QUOTA = {"landing": 1, "detail": 3}
 _LIMITS = {"source_request_limit", "campaign_request_limit", "source_byte_limit", "deadline"}
 _ACCESS = {
     "host_cooldown", "rate_limited", "auth_required", "robots_disallowed", "robots_unavailable",
@@ -107,6 +111,9 @@ class _Probe:
         self.document_queue = deque()
         self.sitemaps_attempted = 0
         self.queries = defaultdict(set)
+        self.current_links = {
+            kind: (quota, []) for kind, quota in _CURRENT_LINK_QUOTA.items()
+        } if config.prioritize_current_exhibitions and not self.families_enabled else {}
         self.frontier = {}
         self.classifications = {}
         self.access = {}
@@ -338,7 +345,7 @@ class _Probe:
         else:
             self.document_queue.append(url)
 
-    def _links(self, attempt):
+    def _links(self, attempt, depth):
         url = attempt.row["final_url"]
         body = self.store.body(attempt.row["id"])
         content_type = attempt.row["headers"].get("content-type", "")
@@ -346,26 +353,42 @@ class _Probe:
         if mime.endswith(("/json", "+json")) or not mime and body.lstrip()[:1] in {b"{", b"["}:
             links = json_links(body)
         elif mime in {"", "text/html", "application/xhtml+xml"}:
-            links = html_links(body, content_type)
+            if self.current_links:
+                links = html_links(body, content_type, prioritize_current_exhibitions=True)
+            else:
+                links = html_links(body, content_type)
         else:
             return []
         observed = defaultdict(set)
+        current = {}
+        parent_origin = origin(url)
         for link in links:
             target = _url(link.href, url)
             if target is None:
                 self._note(url, "invalid_link")
             elif target != url:
                 observed[target].update(link.explicit)
+                if link.exhibition_priority and not link.api and (
+                    target not in current or link.exhibition_priority == "landing"
+                ):
+                    current[target] = link.exhibition_priority
         eligible = []
         for target, explicit in sorted(observed.items()):
             if not self._retain(target, url):
                 break
             base = origin(target)
             labels = explicit | url_topics(target)
+            priority = current.get(target)
+            if priority and (
+                base != parent_origin or base != origin(self.entry) or not exhibition_priority_allowed(target)
+            ):
+                priority = None
+            if priority:
+                labels.add("exhibition")
             reason = None
             if is_asset(target):
                 reason = "asset"
-            elif base != origin(url) and not explicit & _EXTERNAL_TOPICS:
+            elif base != parent_origin and not explicit & _EXTERNAL_TOPICS:
                 reason = "unrelated_origin"
             elif base not in self.origin_roots:
                 if len(self.origin_roots) - 1 >= self.config.cross_origin_limit:
@@ -381,11 +404,15 @@ class _Probe:
                 self._add_document(target, url)
                 continue
             leaf = urlsplit(target).path.rstrip("/").rpartition("/")[2]
-            listing = bool((topics(leaf) | (explicit if base != origin(url) else set())) & _EXTERNAL_TOPICS)
+            listing = bool((topics(leaf) | (explicit if base != parent_origin else set())) & _EXTERNAL_TOPICS)
             page = self._add_page(target, url, labels=labels, listing=listing, reason=reason)
             if page is not None and reason is None and page.candidate:
                 self.listings[url].add(target)
                 eligible.append(target)
+                if priority:
+                    quota, queue = self.current_links[priority]
+                    if quota:
+                        heappush(queue, (target, depth))
         return eligible
 
     def _sitemaps(self):
@@ -438,18 +465,43 @@ class _Probe:
             state = "discovered" if reason in _LIMITS else ("skipped" if reason else "fetched")
             self._pending(url, "sitemap", parent, state, reason=reason)
 
+    def _discovery_order(self, level, visited, depth):
+        regular = ((url, depth) for url in sorted(level - visited))
+        if not self.current_links:
+            yield from regular
+            return
+        while True:
+            priority = None
+            for kind, (quota, queue) in self.current_links.items():
+                if not quota:
+                    continue
+                while queue:
+                    target = heappop(queue)
+                    if target[0] not in visited:
+                        self.current_links[kind] = quota - 1, queue
+                        priority = target
+                        break
+                if priority:
+                    break
+            item = priority or next(regular, None)
+            if item is None:
+                return
+            if item[0] not in visited:
+                yield item
+
     def _discover(self):
         self._add_page(self.entry, None, labels=url_topics(self.entry), listing=True)
         visited = {self.entry}
-        level = set()
+        levels = {}
         if (attempt := self._fetch_page(self.entry, "discovery", classify_page=not self.families_enabled)) is not None:
             visited.add(attempt.row["final_url"])
-            level.update(self._links(attempt))
+            if links := self._links(attempt, 1):
+                levels[1] = set(links)
         if self.families_enabled and not self.stop:
             self._sitemaps()
-        while level and not self.stop:
-            next_level = set()
-            for url in sorted(level - visited):
+        while levels and not self.stop:
+            depth = min(levels)
+            for url, observed_depth in self._discovery_order(levels.pop(depth), visited, depth):
                 page = self.pages[url]
                 if self.families_enabled and not page.listing:
                     continue
@@ -457,12 +509,15 @@ class _Probe:
                 attempt = self._fetch_page(url, "discovery", classify_page=not self.families_enabled)
                 if attempt is not None:
                     visited.add(attempt.row["final_url"])
-                    next_level.update(self._links(attempt))
+                    # An expedited page's ordinary children remain at their
+                    # observed depth; they do not inherit the current-link lane.
+                    next_depth = observed_depth + 1
+                    if links := self._links(attempt, next_depth):
+                        levels.setdefault(next_depth, set()).update(links)
                 if self.stop:
                     break
             if self.families_enabled and not self.stop:
                 self._inventory_documents()
-            level = next_level
 
     def _sample(self):
         candidates = {url for url, page in self.pages.items() if page.candidate}

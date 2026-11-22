@@ -11,6 +11,7 @@ dependencies = [
     "Scrapy>=2.13,<3",
     "pydantic>=2.10,<3",
     "defusedxml>=0.7,<1",
+    "html5lib>=1.1,<2",
     "protego>=0.4,<1",
 ]
 

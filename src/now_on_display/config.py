@@ -4,7 +4,9 @@ from pathlib import Path
 import re
 import tomllib
 
-from pydantic import BaseModel, ConfigDict, PositiveInt, field_validator, model_validator
+from pydantic import (
+    BaseModel, ConfigDict, PositiveInt, SerializerFunctionWrapHandler, field_validator, model_serializer, model_validator,
+)
 
 from .urls import canonical_url
 
@@ -30,6 +32,15 @@ class Config(BaseModel):
     cross_origin_limit: PositiveInt = 2
     deadline_seconds: PositiveInt = 600
     sample_reserve: PositiveInt = 12
+    prioritize_current_exhibitions: bool = False
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler):
+        data = handler(self)
+        # Keep pre-opt-in capture ledgers and replay fingerprints byte-compatible.
+        if not self.prioritize_current_exhibitions:
+            data.pop("prioritize_current_exhibitions", None)
+        return data
 
     @field_validator("user_agent")
     @classmethod

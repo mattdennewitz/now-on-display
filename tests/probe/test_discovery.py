@@ -138,7 +138,112 @@ def test_link_first_is_canonical_breadth_first_with_three_query_variants(tmp_pat
     assert result["pages"][host + "/artworks/1"]["reason"] == "archive_miss"
 
 
-def test_fallback_and_fixed_family_slots_leave_unselected_urls_not_pending(tmp_path):
+def test_current_exhibition_lane_beats_collection_fanout_inside_same_cap(tmp_path):
+    host = "https://museum.example"
+    outside = "https://tickets.example/program/00"
+    corpus = Corpus(tmp_path / "corpus")
+    corpus.source(host)
+    catalog = [f"/collection/{n:02d}" for n in range(7)]
+    corpus.response(host + "/robots.txt", 404)
+    corpus.response(
+        host + "/", 200,
+        '<nav><a href="/showing">Current Exhibitions</a>'
+        '<a href="/z-showing">Exhibitions On View</a></nav>'
+        + "".join(f'<a href="{href}">Collection</a>' for href in reversed(catalog)),
+    )
+    for href in catalog:
+        corpus.response(host + href, 200, '<a href="/artworks/1">Artwork</a>')
+    corpus.response(host + "/showing", 200, f"""
+        <main>
+          <div>
+            <div><header><h2><strong>Current Exhibitions</strong> 4 results</h2></header></div>
+            <div>
+              <a href="/program/40"><label>Exhibition</label><h3>Field Notes</h3></a>
+              <a href="/program/30"><label>Exhibition</label><h3>Thresholds</h3></a>
+              <a href="/program/10"><label>Event, Exhibition</label><h3>Density</h3></a>
+              <a href="/tickets/00"><label>Exhibition</label><span>On View</span><h3>Admission</h3></a>
+              <a href="/past-exhibitions/00"><label>Exhibition</label><h3>Archive</h3></a>
+              <a href="/program/00-hidden" hidden>Current Exhibition: Hidden</a>
+              <a href="/program/00-hidden-label"><span hidden>Current Exhibition: Hidden</span>Overview</a>
+              <nav><ul><li><a href="/program/00-nav">Exhibition Map</a></li></ul></nav>
+            </div>
+            <h2>Past Exhibitions</h2>
+            <a href="/program/00-old"><label>Exhibition</label><h3>From Before</h3></a>
+          </div>
+          <section aria-label="On View Exhibitions">
+            <ul>
+              <li><a href="/program/20">Margins</a></li>
+              <li><a href="{outside}">Off-site Programme</a></li>
+            </ul>
+          </section>
+          <section>
+            <h2>Calendar</h2>
+            <a href="/program/00-dates"><label>Exhibition</label><h3>Dates Only</h3><time>2026–2027</time></a>
+            <a href="/program/00-copy">Read about our current exhibition design process</a>
+          </section>
+        </main>
+    """)
+    corpus.response(
+        host + "/program/10", 200,
+        '<h1>Density</h1><a href="/program/15">Exhibition On View: Refraction</a>',
+    )
+    for href in ("/program/15", "/program/20", "/program/30", "/program/40", "/z-showing"):
+        corpus.response(host + href, 200, "<h1>Overview</h1>")
+    corpus.freeze()
+
+    budget = {"source_request_limit": 8, "sample_reserve": 2}
+    baseline = RecordingArchive(corpus)
+    with Store(tmp_path / "baseline") as store:
+        frozen, = _run(store, baseline, "link-first", _config(**budget))
+    assert baseline.requests == [host + href for href in ("/robots.txt", "/", *catalog[:6])]
+    assert not frozen["pages"][host + "/showing"]["fetched"]
+
+    candidate = RecordingArchive(corpus)
+    with Store(tmp_path / "candidate") as store:
+        result, = _run(store, candidate, "link-first", _config(**budget, prioritize_current_exhibitions=True))
+    assert candidate.requests == [host + href for href in (
+        "/robots.txt", "/", "/showing", "/program/10", "/program/15", "/program/20", *catalog[:2],
+    )]
+    assert len(result["attempts"]) == len(frozen["attempts"]) == budget["source_request_limit"]
+    assert result["pages"][host + "/program/15"]["discovery_parent"] == host + "/program/10"
+    assert result["pages"][outside]["reason"] == "unrelated_origin"
+
+
+def test_current_exhibition_lane_keeps_ordinary_children_at_observed_depth(tmp_path):
+    host = "https://museum.example"
+    corpus = Corpus(tmp_path / "corpus")
+    corpus.source(host)
+    corpus.response(host + "/robots.txt", 404)
+    corpus.response(
+        host + "/", 200, '<a href="/collection">Collection</a><a href="/showing">Current Exhibitions</a>',
+    )
+    corpus.response(host + "/showing", 200, '<a href="/refraction">Current Exhibition: Refraction</a>')
+    corpus.response(host + "/refraction", 200, '<a href="/artwork/1">Artwork</a>')
+    corpus.response(host + "/collection", 200, '<a href="/works/1">Artwork</a>')
+    for href in ("/artwork/1", "/works/1"):
+        corpus.response(host + href, 200, "<h1>Overview</h1>")
+    corpus.freeze()
+
+    archive = RecordingArchive(corpus)
+    with Store(tmp_path / "state") as store:
+        result, = _run(store, archive, "link-first", _config(prioritize_current_exhibitions=True))
+    assert result["status"] == "completed"
+    assert archive.requests == [
+        host + href for href in ("/robots.txt", "/", "/showing", "/refraction", "/collection", "/works/1", "/artwork/1")
+    ]
+
+
+def test_current_exhibition_config_preserves_legacy_baseline_serialization():
+    key = "prioritize_current_exhibitions"
+    baseline = _config()
+    assert not baseline.prioritize_current_exhibitions
+    assert key not in baseline.model_dump(mode="json")
+    assert _config(**{key: False}).model_dump(mode="json") == baseline.model_dump(mode="json")
+    assert _config(**{key: True}).model_dump(mode="json")[key] is True
+
+
+@pytest.mark.parametrize("prioritize_current_exhibitions", [False, True])
+def test_fallback_and_fixed_family_slots_leave_unselected_urls_not_pending(tmp_path, prioritize_current_exhibitions):
     host = "https://museum.example"
     urls = [host + f"/object/style-{index}" for index in range(12)]
     corpus = Corpus(tmp_path / "corpus")
@@ -151,7 +256,9 @@ def test_fallback_and_fixed_family_slots_leave_unselected_urls_not_pending(tmp_p
     corpus.freeze()
     archive = RecordingArchive(corpus)
     with Store(tmp_path / "state") as store:
-        matched, = _run(store, archive, "sitemap-families")
+        matched, = _run(store, archive, "sitemap-families", _config(
+            prioritize_current_exhibitions=prioritize_current_exhibitions,
+        ))
     assert matched["status"] == "completed"
     assert len(matched["families"]) == 13 and len(matched["samples"]) == 12
     assert sum(page["reason"] == "family_limit" for page in matched["pages"].values()) == 1
@@ -161,7 +268,9 @@ def test_fallback_and_fixed_family_slots_leave_unselected_urls_not_pending(tmp_p
 
     archive.requests.clear()
     with Store(tmp_path / "short-state") as store:
-        short, = _run(store, archive, "sitemap-families", _config(source_request_limit=5, sample_reserve=2))
+        short, = _run(store, archive, "sitemap-families", _config(
+            source_request_limit=5, sample_reserve=2, prioritize_current_exhibitions=prioritize_current_exhibitions,
+        ))
     assert short["status"] == "partial" and short["stop_reason"] == "source_request_limit"
     assert len(short["attempts"]) == 5
     assert sum(row["phase"] == "sample" for row in short["attempts"]) == 2

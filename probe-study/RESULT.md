@@ -1,5 +1,25 @@
 # Offline crawl probe: real-cohort gate
 
+## Precision-first candidate: no holdout gain
+
+**Keep the candidate on the probe branch.** Classifier `1.3.0` uses an HTML5 parser only when the initial parse misplaces an explicit main landmark under navigation. It binds explicit object display and room information to a single identified work, and only uses explicit exhibition membership with dates and one physical venue. `prioritize_current_exhibitions = true` is an opt-in link-first routing experiment: one explicitly current landing and up to three same-origin detail pages ahead of ordinary browsing, within the existing caps. It does not affect sitemap sampling or turn a link label into evidence.
+
+On the opened breadth archive, unchanged crawl ordering yielded six manually checked Rijksmuseum room badges that `1.2.0` missed. All six stayed source-only: the evidence did not support an exact institution match. No supported claim was lost on the previous opened development archive: link-first retained all nine exact claims and the sitemap arm all three. The Pace parser defect has a regression test, but Pace and Cleveland did not yield work claims under the generic evidence gates. The priority lane attempted one previously uncaptured Locust Projects listing; it did not improve IMMA coverage in this bounded replay.
+
+We froze eight new institutions without replacing blocked entries and used one shared archive: 177 response records, 161 verified retained bodies, and no shared hosts, URLs, or body hashes with development. Two independent policy-blind AI review passes and adjudication produced a reference covering 46 useful pages at five institutions. Wisconsin's robots policy was unavailable; Karma's work lists were not captured; AS220's galleries response exceeded the byte cap and its alternate current listing contained placeholder copy.
+
+| On the fresh archive | Follow links | Sitemap plus samples |
+| --- | ---: | ---: |
+| Requests (baseline, classifier only, and combined candidate) | 111 | 115 |
+| Useful pages first lost at discovery, selection, fetching, interpretation | 2 / 1 / 4 / 39 | 8 / 28 / 1 / 9 |
+| Supported current-display claims (all versions) | 0 | 0 |
+
+Neither change altered the request sequence on these sites. No replay attempted a URL missing from the archive, and no positive claims were emitted, so the holdout does not establish precision. There were two supported work assertions in different layouts. At [Scarborough Art Gallery](https://scarboroughmuseumsandgalleries.org.uk/object/bombardment-map/) the *Powder Horn* is on display in its own related-work card, not the host *Bombardment Map* record. At [Art Museum RIGA BOURSE](https://lnmm.gov.lv/en/art-museum-riga-bourse/about-museum/permanent-exhibitions/ancient-egypt-chamber-9), present-tense room prose locates the *Granite sculpture of Meryra* at the chamber entrance. Link-first fetched both pages but missed the claims; the sitemap arm found both links but did not select them. Neither a new domain nor a CMS name alone establishes template independence.
+
+**Next:** Do not add rules for those two sites or increase indexing. Find more independently structured examples of work-specific cards and room prose on development sites before changing how evidence is bound. Use a separate holdout with captured work-level evidence and enough current-list links to exercise the crawl ordering. Keep the priority lane opt-in. The [precision-first rubric](CLAIM_RUBRIC.md#precision-first-changes) records the promotion criteria.
+
+[Frozen cohort](../.probe-captures/holdout-v3-input/manifest.json): `bdd935646031eea12c8834c2f2101cf5bb54ad45ed7ad272e49424d2baca642e`. [Archive](../.probe-captures/holdout-v3/manifest.json): `cb307f64db050ac31c4c475552b4b08e049789e78d8cdacdbef218bc62e087a9`. [Reference](../.probe-captures/holdout-v3/reference.json): `6ae0516d6e992f5883abc937296e080d2467c62db7f14b4c78276bdd0c46c6a8`. [Comparison](../.probe-captures/holdout-v3/precision-comparison.log): `d5ee72e12b90bcf2f52349323f123f922e82c50561ea559905bca9553be644d9`.
+
 ## Breadth diagnostic: eight new institutions
 
 Classifier `1.2.0`, unchanged. On November 21, 2026 UTC, we captured four museums and four galleries on hosts not used in either prior probe, then replayed both policies offline on the same archive. Each arm had 20 requests, 20 MiB, and a 150-second simulated deadline per source, with a 2 MiB per-response cap. This was a review of selected examples, not an independently reviewed holdout or a basis for choosing a policy.
