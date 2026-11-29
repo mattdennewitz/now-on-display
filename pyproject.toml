@@ -20,6 +20,7 @@ test = ["pytest>=8,<10"]
 
 [project.scripts]
 nod-probe = "now_on_display.cli:main"
+nod-extract = "now_on_display.extract:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

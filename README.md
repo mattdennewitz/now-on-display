@@ -63,6 +63,17 @@ umask 077
 
 Keep the gitignored output directory private. Repeating the command with the same inputs resumes capture without refetching recorded URLs; the completed manifest is immutable. `manifest.json` and its hashed `bodies/` directory are replay input; `review-index.json` lists the captured pages and access outcomes without showing arm membership or classifications. Both independent reviewers need the archive. Adjudicate their inventory into `reference.json` beside the capture manifest before invoking `nod-probe replay --corpus .probe-captures/pilot --config probe-study/capture.toml`.
 
+### Extract one artwork from HTML
+
+Set `OPENROUTER_API_KEY` in your environment and run:
+
+```sh
+uv run --locked nod-extract 'https://museum.example/collection/artwork'
+uv run --locked nod-extract ./artwork.html
+```
+
+This command sends the raw HTML to OpenRouter's `upstage/solar-mini-4-5` and prints one JSON record with `artist_name`, `artwork_title`, `accession_number`, and `display_status`. Status is `"on display"`, `"off display"`, or `null` if the page doesn't establish it. Other missing fields are also `null`. Local files must be UTF-8. The command does not render JavaScript; only submit HTML you can share with OpenRouter.
+
 ## Gallery footprint tiers
 
 | Size Tier | Organizations | Classification |
