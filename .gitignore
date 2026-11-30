@@ -1,5 +1,6 @@
 .env
 .env.*
+.env~
 .venv/
 .probe-state/
 .probe-captures/

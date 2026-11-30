@@ -1,7 +1,7 @@
 from datetime import date
 
 import pytest
-from scrapy import Selector
+from parsel import Selector
 
 from now_on_display.classify import classify
 from now_on_display.strategy import enrich

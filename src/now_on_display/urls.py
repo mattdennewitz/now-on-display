@@ -55,3 +55,40 @@ def canonical_url(url: str) -> str:
 def origin(url: str) -> str:
     parts = urlsplit(canonical_url(url))
     return f"{parts.scheme}://{parts.netloc}"
+
+
+_TWO_LABEL_PUBLIC_SUFFIXES = frozenset({
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "ltd.uk", "plc.uk", "net.uk", "sch.uk",
+    "com.au", "org.au", "net.au", "edu.au", "gov.au",
+    "co.nz", "org.nz", "com.br", "co.jp", "or.jp", "co.kr", "com.cn",
+    "co.za", "co.in", "co.il", "com.mx", "com.tr", "com.sg", "com.hk", "com.tw",
+})
+
+
+def canonical_host_equivalent(url_a: str, url_b: str) -> bool:
+    """Return True for http<->https or www.<->apex on the same registrable host."""
+    try:
+        host_a = urlsplit(canonical_url(url_a)).hostname or ""
+        host_b = urlsplit(canonical_url(url_b)).hostname or ""
+    except ValueError:
+        return False
+    host_a = host_a.removesuffix(".")
+    host_b = host_b.removesuffix(".")
+    if not host_a or not host_b:
+        return False
+    if host_a == host_b:
+        return True
+    if host_a.startswith("www.") and host_b == host_a[4:]:
+        bare = host_b
+    elif host_b.startswith("www.") and host_a == host_b[4:]:
+        bare = host_a
+    else:
+        return False
+    labels = bare.split(".")
+    if bare.startswith("www."):
+        return False
+    if len(labels) == 2:
+        return bare not in _TWO_LABEL_PUBLIC_SUFFIXES
+    if len(labels) == 3:
+        return f"{labels[1]}.{labels[2]}" in _TWO_LABEL_PUBLIC_SUFFIXES
+    return False

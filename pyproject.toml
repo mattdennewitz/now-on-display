@@ -8,11 +8,13 @@ version = "0.1.0"
 description = "Offline matched-budget crawl probe for display evidence"
 requires-python = ">=3.12"
 dependencies = [
-    "Scrapy>=2.13,<3",
+    "parsel>=1.9,<2",
     "pydantic>=2.10,<3",
     "defusedxml>=0.7,<1",
     "html5lib>=1.1,<2",
     "protego>=0.4,<1",
+    "httpx[http2]>=0.28,<1",
+    "brotli>=1.1,<2",
     "firecrawl>=4.59,<5",
 ]
 

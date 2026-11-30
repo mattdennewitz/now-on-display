@@ -10,6 +10,8 @@ from email.utils import parsedate_to_datetime
 from io import BytesIO
 from urllib.parse import urlsplit
 
+from .capture_http import _trim_utf8
+
 _DIRECT_TIMEOUT_MS = 20_000
 _NON_RETRYABLE = {
     "archive_miss", "interrupted", "response_byte_limit", "source_byte_limit",
@@ -45,6 +47,7 @@ class ReplayClock:
 class Attempt:
     row: dict
     index: int
+    truncated: bool = False
 
     @property
     def successful(self):
@@ -100,8 +103,8 @@ class Budget:
                 )
             self._record(row)
 
-    def _record(self, row):
-        attempt = Attempt(row, len(self.attempts) + 1)
+    def _record(self, row, *, truncated=False):
+        attempt = Attempt(row, len(self.attempts) + 1, truncated=truncated)
         self.attempts.append(attempt)
         self.by_url[row["url"]].append(attempt)
         return attempt
@@ -133,29 +136,48 @@ class Budget:
             return now, "deadline"
         return now, None
 
-    def _read(self, response, is_sitemap):
+    def _read(self, response, is_sitemap, *, allow_truncate=False):
         cfg = self.config
         remaining = cfg.source_byte_limit - self.used_bytes
         limit = min(cfg.response_byte_limit, remaining)
         reason = "source_byte_limit" if remaining <= cfg.response_byte_limit else "response_byte_limit"
+        truncate = bool(is_sitemap and allow_truncate and limit > 0)
+        truncated = bool(getattr(response, "truncated", False))
         if response.bytes > limit:
-            return None, limit, reason
+            if not truncate:
+                return None, limit, reason, False
+            try:
+                body = response.read_body(response.bytes)
+            except ValueError:
+                return None, response.bytes, "invalid_archive_body", False
+            if body.startswith(b"\x1f\x8b"):
+                try:
+                    with gzip.GzipFile(fileobj=BytesIO(body)) as stream:
+                        expanded = stream.read(limit + 1)
+                except (OSError, EOFError, zlib.error):
+                    return None, min(len(body), limit), "malformed_sitemap_gzip", False
+                if len(expanded) > limit:
+                    return _trim_utf8(expanded[:limit]), limit, None, True
+                return expanded, len(expanded), None, False
+            return _trim_utf8(body[:limit]), limit, None, True
         try:
             body = response.read_body(limit)
         except ValueError:
-            return None, response.bytes, "invalid_archive_body"
+            return None, response.bytes, "invalid_archive_body", False
         if is_sitemap and body.startswith(b"\x1f\x8b"):
             try:
                 with gzip.GzipFile(fileobj=BytesIO(body)) as stream:
                     expanded = stream.read(limit + 1)
             except (OSError, EOFError, zlib.error):
-                return None, len(body), "malformed_sitemap_gzip"
+                return None, len(body), "malformed_sitemap_gzip", False
             if len(expanded) > limit:
-                return None, limit, reason
+                if truncate:
+                    return _trim_utf8(expanded[:limit]), limit, None, True
+                return None, limit, reason, False
             body = expanded
-        return body, len(body), None
+        return body, len(body), None, truncated
 
-    def target(self, url, phase, *, delay=0, is_sitemap=False):
+    def target(self, url, phase, *, delay=0, is_sitemap=False, truncate_sitemap=None):
         """Reserve, read exactly this URL's archived response, and commit its outcome."""
         hostname = urlsplit(url).hostname
         started, reason = self._limits(hostname, phase, delay)
@@ -172,21 +194,26 @@ class Budget:
         if attempt_id is None:
             return None, "campaign_request_limit"
 
+        allow_truncate = self.config.truncate_oversized_sitemaps if truncate_sitemap is None else truncate_sitemap
         chosen_limit = min(_DIRECT_TIMEOUT_MS, (self.deadline - started) // timedelta(milliseconds=1))
         if self.collector is None:
             response = self.archive.get(url)
         else:
-            response = self.collector.capture(
-                url, delay=delay, timeout=chosen_limit / 1000,
+            capture_kwargs = dict(
+                delay=delay, timeout=chosen_limit / 1000,
                 limit=min(self.config.response_byte_limit, self.config.source_byte_limit - self.used_bytes),
                 sitemap=is_sitemap,
             )
+            if is_sitemap and allow_truncate:
+                capture_kwargs["truncate_sitemap"] = True
+            response = self.collector.capture(url, **capture_kwargs)
         status = None
         headers = {}
         captured_at = None
         body = None
         elapsed = size = 0
         cooldown = None
+        truncated = False
         if response is None:
             error = "archive_miss"
         else:
@@ -212,7 +239,7 @@ class Budget:
             ):
                 error = "asset"
             else:
-                body, size, error = self._read(response, is_sitemap)
+                body, size, error, truncated = self._read(response, is_sitemap, allow_truncate=allow_truncate)
 
         self.clock.now = started + timedelta(milliseconds=elapsed)
         if status == 429:
@@ -234,6 +261,6 @@ class Budget:
             "error": error, "bytes": size, "elapsed_ms": elapsed, "captured_at": captured_at,
             "final_url": url, "headers": headers, "snapshot_hash": body is not None or None,
         }
-        attempt = self._record(row)
+        attempt = self._record(row, truncated=truncated)
         self.replay(attempt)
         return attempt, None

@@ -3,18 +3,59 @@
 from collections import Counter, defaultdict
 from datetime import date
 import re
+import unicodedata
 
+from .discovery import url_topics
 from .urls import origin
+
+_FOLD_CHARS = str.maketrans({"œ": "oe", "æ": "ae", "ß": "ss", "ø": "o", "ł": "l"})
+_GENERIC_INSTITUTION_WORDS = frozenset({
+    "the", "of", "and", "for", "in", "at", "de", "la", "le", "les", "des", "du",
+    "van", "het", "der", "die", "das", "und", "di", "del", "della",
+    "art", "arts", "fine", "modern", "contemporary", "museum", "museums",
+    "gallery", "galleries", "center", "centre", "foundation", "institute",
+    "institution", "society", "collection", "collections", "national", "city",
+    "state", "university", "public", "kunsthalle", "museo", "musee", "museum",
+})
 
 
 def name_key(text):
     return " ".join(text.casefold().split())
 
 
+def _fold_words(text):
+    lowered = text.lower().translate(_FOLD_CHARS)
+    decomposed = unicodedata.normalize("NFKD", lowered)
+    ascii_ish = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    ascii_ish = re.sub(r"\s+&\s+", " and ", ascii_ish)
+    return re.findall(r"[a-z0-9]+", ascii_ish)
+
+
 def _institution_key(text):
-    # Normalize only presentation variants; never match by hostname or a
-    # shortened name. Multiple records sharing the result stay ambiguous.
-    return name_key(re.sub(r"\s+&\s+", " and ", text))
+    # Normalize presentation variants and diacritics; keep multi-institution
+    # shared domains strict.
+    words = _fold_words(text)
+    if words and words[0] == "the":
+        words = words[1:]
+    return " ".join(words)
+
+
+def _institution_match(publisher_text, institutions, names_map):
+    if not publisher_text:
+        return None, "source_only"
+    key = _institution_key(publisher_text)
+    matched = names_map.get(key, [])
+    if len(matched) == 1:
+        return matched[0], "exact_name_match"
+    if len(matched) > 1:
+        return None, "source_only"
+    if len(institutions) == 1:
+        pub_tokens = set(_fold_words(publisher_text)) - {"the"}
+        inst_tokens = set(_fold_words(institutions[0]["name"])) - {"the"}
+        distinctive = pub_tokens - _GENERIC_INSTITUTION_WORDS
+        if pub_tokens and pub_tokens <= inst_tokens and len(distinctive) >= 1:
+            return institutions[0]["id"], "unambiguous_single_source_alias"
+    return None, "source_only"
 
 
 def _applicability(claim, captured_at):
@@ -63,6 +104,206 @@ def _observation_key(claim):
             (claim["observed_at"] or "")[:10])
 
 
+def _route_readiness(render_mode, category, has_claims, access_state):
+    if access_state in {"waf_or_bot_challenge", "login_or_consent_wall"}:
+        return "blocked"
+    if render_mode == "direct_structured_api" or category == "structured_feed":
+        return "ready_for_strategy"
+    if render_mode == "hydrated_json_in_html":
+        return "ready_for_strategy" if has_claims else "needs_api_probe"
+    if render_mode == "js_shell_requires_browser":
+        return "needs_browser_probe"
+    if has_claims:
+        return "ready_for_strategy"
+    if category in {"collection_listing", "exhibition_listing", "exhibition_detail", "object_detail"}:
+        return "needs_llm_probe"
+    return "no_display_signal"
+
+
+def _build_recon_dossier(result, routes, claims):
+    pages = result.get("pages", {})
+    families = result.get("families", {})
+    family_meta = result.get("family_meta", {})
+    render_counts = Counter()
+    barrier_counts = Counter()
+    endpoints_seen = {}
+    stack_hints = []
+    fetched_urls = {url for url, p in pages.items() if p.get("fetched")}
+
+    for url, page in sorted(pages.items()):
+        recon = page.get("recon") or {}
+        if not recon:
+            continue
+        rm = recon.get("render_mode")
+        if rm and rm != "unknown":
+            render_counts[rm] += 1
+        acc = recon.get("access_state")
+        if acc and acc not in {"ok", "non_html_structured"}:
+            barrier_counts[acc] += 1
+        for hint in recon.get("stack_hints", []):
+            if hint not in stack_hints:
+                stack_hints.append(hint)
+        for ep in recon.get("discovered_endpoints", []):
+            ep_url = ep.get("url")
+            kind = ep.get("kind")
+            if not ep_url or not kind:
+                continue
+            is_verified = (ep_url in fetched_urls) or (
+                kind == "inverted_facet" and any(u.startswith(ep_url + "?") for u in fetched_urls)
+            )
+            key = (ep_url, kind)
+            if key not in endpoints_seen:
+                endpoints_seen[key] = {
+                    **ep,
+                    "discovered_on": url,
+                    "verified": is_verified,
+                }
+            elif is_verified:
+                endpoints_seen[key]["verified"] = True
+
+    dominant_render = render_counts.most_common(1)[0][0] if render_counts else "unknown"
+    stop_reason = result.get("stop_reason")
+    status = result.get("status")
+    redirect_candidate = result.get("canonical_redirect_candidate")
+    inverted_facets = [ep for ep in endpoints_seen.values() if ep.get("kind") == "inverted_facet"]
+    has_wrapper_inducible = any(
+        (fam.get("template_alignment") or {}).get("template_regularity") in {"templated_slots", "repeated_records"}
+        for fam in families.values()
+    )
+    fetched_html_recons = [
+        p.get("recon") or {}
+        for p in pages.values()
+        if p.get("fetched") and (p.get("recon") or {}).get("dom_fingerprint")
+    ]
+    is_gallery = any(inst.get("kind") == "gallery" for inst in (result.get("institutions") or ()))
+    has_exhibition_surface = any(
+        bool(url_topics(u) & {"exhibition", "current", "calendar", "visit"})
+        or ((p.get("recon") or {}).get("dom_geometry") or {}).get("date_density", 0) > 0
+        for u, p in pages.items()
+        if p.get("fetched")
+    )
+    all_editorial_only = (
+        bool(fetched_html_recons)
+        and not is_gallery
+        and not has_exhibition_surface
+        and all(r.get("structural_archetype") == "essay_or_editorial_candidate" for r in fetched_html_recons)
+        and not any(
+            (fam.get("template_alignment") or {}).get("template_regularity") in {"templated_slots", "repeated_records"}
+            for fam in families.values()
+        )
+    )
+
+    if status == "blocked" and stop_reason in {"robots_disallowed", "robots_unavailable"}:
+        recommended_tier = "blocked"
+        readiness_summary = "blocked_robots"
+    elif status == "blocked" and redirect_candidate:
+        recommended_tier = "manual_review"
+        readiness_summary = "canonical_redirect_needed"
+    elif barrier_counts.get("waf_or_bot_challenge") and not render_counts.get("direct_ssr_html") and not render_counts.get("direct_structured_api"):
+        recommended_tier = "blocked"
+        readiness_summary = "blocked_waf"
+    elif dominant_render == "direct_structured_api" or any(r["kind"] == "structured_feed" for r in routes):
+        recommended_tier = "direct_http"
+        readiness_summary = "direct_api_available"
+    elif inverted_facets:
+        recommended_tier = "direct_http"
+        readiness_summary = "inverted_facet_available"
+    elif dominant_render == "hydrated_json_in_html" or any(
+        any(e["source_kind"] in {"__NEXT_DATA__", "__NUXT_DATA__", "inline_json"} for e in (p.get("recon") or {}).get("embedded_data", []))
+        for p in pages.values()
+    ):
+        recommended_tier = "direct_http"
+        readiness_summary = "embedded_json_available"
+    elif dominant_render == "js_shell_requires_browser":
+        recommended_tier = "needs_browser_probe"
+        readiness_summary = "needs_browser_probe"
+    elif any(c["positive_display_assertion"] for c in claims):
+        recommended_tier = "direct_http"
+        readiness_summary = "direct_ssr_ready"
+    elif has_wrapper_inducible:
+        recommended_tier = "direct_http"
+        readiness_summary = "wrapper_inducible_html"
+    elif all_editorial_only and not endpoints_seen:
+        recommended_tier = "direct_http"
+        readiness_summary = "reject_editorial_only"
+    elif routes or (fetched_html_recons and (is_gallery or has_exhibition_surface)):
+        recommended_tier = "direct_http"
+        readiness_summary = "needs_llm_template_probe"
+    else:
+        recommended_tier = "manual_review" if status in {"blocked", "failed"} else "direct_http"
+        readiness_summary = "no_useful_surface_found"
+
+    surface_map = []
+    for fkey, fam in sorted(families.items()):
+        meta = family_meta.get(fkey, {})
+        sample_urls = fam.get("samples", [])
+        f_renders = sorted({
+            (pages.get(u, {}).get("recon") or {}).get("render_mode")
+            for u in sample_urls
+            if (pages.get(u, {}).get("recon") or {}).get("render_mode")
+        })
+        f_embedded = sorted({
+            emb.get("source_kind")
+            for u in sample_urls
+            for emb in (pages.get(u, {}).get("recon") or {}).get("embedded_data", [])
+            if emb.get("source_kind")
+        })
+        f_signals = sorted({
+            sig
+            for u in sample_urls
+            for sig in (pages.get(u, {}).get("recon") or {}).get("enumeration_signals", [])
+        })
+        f_fields = sorted({
+            field
+            for u in sample_urls
+            for field in (pages.get(u, {}).get("classification") or {}).get("evidence_fields", [])
+        })
+        f_dom_fps = sorted({
+            (pages.get(u, {}).get("recon") or {}).get("dom_fingerprint")
+            for u in sample_urls
+            if (pages.get(u, {}).get("recon") or {}).get("dom_fingerprint")
+        })
+        f_archetypes = sorted({
+            (pages.get(u, {}).get("recon") or {}).get("structural_archetype")
+            for u in sample_urls
+            if (pages.get(u, {}).get("recon") or {}).get("structural_archetype")
+        })
+        surface_map.append({
+            "family_key": fkey,
+            "url_count": meta.get("url_count", len(fam.get("urls", []))),
+            "locales": meta.get("locales", []),
+            "sample_count": len(sample_urls),
+            "label": fam.get("label"),
+            "mixed": fam.get("mixed", False),
+            "render_modes": f_renders,
+            "embedded_data_types": f_embedded,
+            "enumeration_signals": f_signals,
+            "evidence_fields": f_fields,
+            "dom_fingerprints": f_dom_fps,
+            "structural_archetypes": f_archetypes,
+            "template_alignment": fam.get("template_alignment") or meta.get("template_alignment"),
+        })
+
+    return {
+        "access_profile": {
+            "entry_url": result.get("entry_url"),
+            "canonical_entry_url": result.get("canonical_entry_url") or result.get("entry_url"),
+            "canonical_redirect_candidate": redirect_candidate,
+            "robots_statuses": result.get("robots_statuses", {}),
+            "crawl_delay": result.get("crawl_delay", 0),
+            "dominant_render_mode": dominant_render,
+            "barriers": dict(barrier_counts),
+            "inverted_facets": inverted_facets,
+            "recommended_fetch_tier": recommended_tier,
+        },
+        "surface_map": surface_map,
+        "dom_clusters": result.get("dom_clusters", []),
+        "discovered_endpoints": list(endpoints_seen.values()),
+        "stack_hints": stack_hints,
+        "readiness_summary": readiness_summary,
+    }
+
+
 def enrich(result):
     """Build append-only strategy facts for the observed snapshots."""
     claims, routes, unresolved = [], [], []
@@ -70,6 +311,7 @@ def enrich(result):
     for institution in result["institutions"]:
         names.setdefault(_institution_key(institution["name"]), []).append(institution["id"])
     snapshots = {}
+    page_by_snapshot = {}
     for url, page in sorted(result["pages"].items()):
         parsed = page.get("classification") or {}
         if not parsed or parsed.get("page_type") == "unknown":
@@ -79,31 +321,60 @@ def enrich(result):
             key = (page.get("final_url") or url, page.get("request_index"))
             if key not in snapshots:
                 snapshots[key] = [parsed, page.get("captured_at"), bool(page.get("selected"))]
+                page_by_snapshot[key] = page
             elif page.get("selected"):
                 snapshots[key][2] = True
+                if page.get("family_key"):
+                    page_by_snapshot[key] = page
+    family_meta = result.get("family_meta", {})
     for (url, request_index), (parsed, captured_at, selected) in snapshots.items():
+        page = page_by_snapshot[(url, request_index)]
+        recon = page.get("recon") or {}
+        fkey = page.get("family_key")
+        page_claims = []
         for claim in parsed.get("claims", []):
-            institutions = names.get(_institution_key(claim.get("institution") or ""), [])
+            inst_id, attr_basis = _institution_match(
+                claim.get("institution") or "", result["institutions"], names,
+            )
             row = {
                 **claim, "url": url, "observed_at": captured_at,
                 "applicability": _applicability(claim, captured_at),
-                "institution_id": institutions[0] if len(institutions) == 1 else None,
+                "institution_id": inst_id,
+                "attribution_basis": attr_basis,
                 "request_index": request_index,
             }
             row["positive_display_assertion"] = _on_view_at_capture(row)
             claims.append(row)
+            page_claims.append(row)
         category = {
             "collection_index": "collection_listing", "exhibition_index": "exhibition_listing",
             "exhibition_detail": "exhibition_detail", "object_detail": "object_detail",
             "visit_location": "venue_information",
         }.get(parsed.get("page_type"))
-        if parsed.get("adapter", "").casefold().startswith(("omeka", "iiif")) and parsed.get("linked_candidate_urls"):
+        adapter_low = parsed.get("adapter", "").casefold()
+        if adapter_low.startswith(("omeka", "iiif", "feed", "json-feed", "json-api")) and (
+            parsed.get("linked_candidate_urls") or parsed.get("evidence_fields")
+        ):
             category = "structured_feed"
-        if category and parsed.get("evidence_fields"):
+        has_embedded_records = any(
+            emb.get("record_array_paths") for emb in recon.get("embedded_data", [])
+        )
+        if not category and has_embedded_records:
+            category = "embedded_json_page"
+        if category and (parsed.get("evidence_fields") or category in {"structured_feed", "embedded_json_page"}):
             routes.append({
-                "url": url, "kind": category, "fields": parsed["evidence_fields"],
+                "url": url, "kind": category, "fields": parsed.get("evidence_fields", []),
                 "evidence": parsed.get("evidence", []), "sample_count": int(selected),
-                "fetchability": "archived_response", "proposed_revisit_unit": url,
+                "fetchability": "archived_response", "proposed_revisit_unit": fkey or url,
+                "family_key": fkey,
+                "url_count": family_meta.get(fkey, {}).get("url_count", 1) if fkey else 1,
+                "render_mode": recon.get("render_mode", "unknown"),
+                "enumeration_signals": recon.get("enumeration_signals", []),
+                "readiness": _route_readiness(
+                    recon.get("render_mode", "unknown"), category,
+                    any(c["positive_display_assertion"] for c in page_claims),
+                    recon.get("access_state", "ok"),
+                ),
             })
     _mark_conflicts(claims)
     attempts = result.get("attempts", [])
@@ -113,7 +384,7 @@ def enrich(result):
         phase["requests"] += 1
         phase["decoded_bytes"] += attempt.get("bytes") or 0
         phase["simulated_elapsed_ms"] += attempt.get("elapsed_ms") or 0
-    return {
+    enriched = {
         **result, "claims": claims, "acquisition_routes": routes, "unresolved": unresolved,
         "origins": sorted({origin(result["entry_url"]), *(origin(row["url"]) for row in attempts)}),
         "as_of_capture": max((item[1] for item in snapshots.values() if item[1]), default=None),
@@ -124,3 +395,25 @@ def enrich(result):
             "attempt_errors": dict(Counter(row["error"] for row in attempts if row.get("error"))),
         },
     }
+    enriched["recon_dossier"] = _build_recon_dossier(enriched, routes, claims)
+    existing_routes = {(r["url"], r["kind"]) for r in routes}
+    for facet in enriched["recon_dossier"]["access_profile"].get("inverted_facets", []):
+        f_url = facet.get("url")
+        if f_url and (f_url, "inverted_facet") not in existing_routes:
+            existing_routes.add((f_url, "inverted_facet"))
+            routes.append({
+                "url": f_url,
+                "kind": "inverted_facet",
+                "fields": ["explicit_display_status", "pagination_or_object_links"],
+                "evidence": [],
+                "sample_count": int(bool(facet.get("verified"))),
+                "fetchability": "archived_response" if facet.get("verified") else "discovered_endpoint",
+                "proposed_revisit_unit": f_url,
+                "family_key": None,
+                "url_count": 1,
+                "render_mode": "direct_ssr_html",
+                "enumeration_signals": ["inverted_facet"],
+                "params": facet.get("params", []),
+                "readiness": "ready_for_strategy",
+            })
+    return enriched

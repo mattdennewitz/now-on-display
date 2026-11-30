@@ -16,6 +16,7 @@ from .strategy import name_key
 from .urls import canonical_url
 
 POLICIES = ("link-first", "sitemap-families")
+ALL_POLICIES = ("link-first", "sitemap-families", "adaptive-recon")
 SPLITS = ("development", "holdout")
 STAGES = ("discovery", "selection", "fetching", "interpretation")
 
@@ -137,7 +138,10 @@ def _first_missed(expected, page, claims):
 
 
 def _candidate(source_id, claim):
-    data = {key: value for key, value in claim.items() if key not in {"request_index", "positive_display_assertion"}}
+    data = {
+        key: value for key, value in claim.items()
+        if key not in {"request_index", "positive_display_assertion", "attribution_basis"}
+    }
     data["source_id"] = source_id
     canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode()).hexdigest(), data
@@ -151,6 +155,9 @@ def _summary(runs, references, resolutions, queue):
     requests = byte_count = reviewable = useful = supported = archive_misses = 0
     invalid_archive_bodies = 0
     first = None
+    barrier_sources, endpoints_by_kind, readiness_counts = Counter(), Counter(), Counter()
+    canonical_redirect_candidates = embedded_json_sources = endpoints_total = 0
+    inverted_facets_found = wrapper_inducible_families = editorial_prose_families = dom_clusters_total = 0
     for run in runs:
         source_id = run["source_id"]
         reference = references.get(source_id)
@@ -161,6 +168,30 @@ def _summary(runs, references, resolutions, queue):
         archive_misses += cost["attempt_errors"].get("archive_miss", 0)
         invalid_archive_bodies += cost["attempt_errors"].get("invalid_archive_body", 0)
         denials.update(row["reason"] for row in run.get("access", []))
+        dossier = run.get("recon_dossier") or {}
+        access_prof = dossier.get("access_profile") or {}
+        if access_prof.get("canonical_redirect_candidate"):
+            canonical_redirect_candidates += 1
+        inverted_facets_found += len(access_prof.get("inverted_facets") or [])
+        dom_clusters_total += len(dossier.get("dom_clusters") or [])
+        for surf in dossier.get("surface_map") or []:
+            reg = (surf.get("template_alignment") or {}).get("template_regularity")
+            if reg in {"templated_slots", "repeated_records"}:
+                wrapper_inducible_families += 1
+            elif reg == "freeform_prose":
+                editorial_prose_families += 1
+        for barrier_name, b_count in (access_prof.get("barriers") or {}).items():
+            if b_count:
+                barrier_sources[barrier_name] += 1
+        eps = dossier.get("discovered_endpoints") or []
+        endpoints_total += len(eps)
+        for ep in eps:
+            if ep_kind := ep.get("kind"):
+                endpoints_by_kind[ep_kind] += 1
+        if any((p.get("recon") or {}).get("embedded_data") for p in run.get("pages", {}).values()):
+            embedded_json_sources += 1
+        if r_summary := dossier.get("readiness_summary"):
+            readiness_counts[r_summary] += 1
         expected = {page.url: page for page in reference.pages} if reference else {}
         expected_claims = {}
         for url, label in expected.items():
@@ -211,6 +242,20 @@ def _summary(runs, references, resolutions, queue):
         "reviewed_sources": reviewable, "reviewed_useful_pages": useful,
         "stages_reached": {stage: stages[stage] for stage in STAGES},
         "first_missed_stages": {stage: misses[stage] for stage in STAGES},
+        "useful_pages_discovered_rate": round(stages["discovery"] / useful, 4) if useful else None,
+        "useful_pages_fetched_rate": round(stages["fetching"] / useful, 4) if useful else None,
+        "recon_summary": {
+            "sources_with_barriers": dict(barrier_sources),
+            "canonical_redirect_candidates": canonical_redirect_candidates,
+            "discovered_endpoints_total": endpoints_total,
+            "endpoints_by_kind": dict(endpoints_by_kind),
+            "inverted_facets_found": inverted_facets_found,
+            "wrapper_inducible_families": wrapper_inducible_families,
+            "editorial_prose_families": editorial_prose_families,
+            "dom_clusters_total": dom_clusters_total,
+            "sources_with_embedded_json": embedded_json_sources,
+            "readiness_counts": dict(readiness_counts),
+        },
         "source_statuses": dict(stops), "access_or_budget_denials": dict(denials),
         "archive_misses": archive_misses, "invalid_archive_bodies": invalid_archive_bodies,
         "supported_positive_assertions": supported,
@@ -247,8 +292,11 @@ def _cohort(archive, reference, run_sets):
     return rows
 
 
-def evaluate(archive: Archive, config, runs=None, reference: Reference | None = None):
+def evaluate(archive: Archive, config, runs=None, reference: Reference | None = None, *, policies=POLICIES):
     runs = runs or {}
+    expected_policies = tuple(policies)
+    if not expected_policies or any(p not in ALL_POLICIES for p in expected_policies):
+        raise ValueError("unknown policy in evaluation set")
     expected = {row.source_id: row for row in reference.sources} if reference else {}
     resolutions = {row.candidate_id: row for row in reference.adjudications} if reference else {}
     queue = {}
@@ -279,17 +327,31 @@ def evaluate(archive: Archive, config, runs=None, reference: Reference | None = 
         reasons.append("a frozen adjudicated inventory is missing for some or all held-out sources")
     if blocking_gaps:
         reasons.append("recorded archive gaps can affect the holdout decision")
-    if set(runs) != set(POLICIES):
+    if set(runs) != set(expected_policies):
         reasons.append("neither matched holdout result is available" if not runs else "a matched arm is missing")
     if queue:
         reasons.append("new positive assertions await independent blind adjudication")
-    eligible, losses, gains = {}, [], []
-    if set(runs) == set(POLICIES):
+    eligible, losses, gains, challenger_comparisons = {}, [], [], {}
+    if set(runs) == set(expected_policies):
         for policy, arm in output["arms"].items():
             eligible[policy] = not any(result["unsupported_candidate_ids"] for result in arm["by_split"].values())
-        baseline, enhanced = (set(output["arms"][policy]["by_split"]["holdout"]["credited_institutions"])
-                              for policy in POLICIES)
-        gains, losses = sorted(enhanced - baseline), sorted(baseline - enhanced)
+        baseline = (
+            set(output["arms"]["link-first"]["by_split"]["holdout"]["credited_institutions"])
+            if "link-first" in output["arms"] else set()
+        )
+        challengers = [p for p in expected_policies if p != "link-first"]
+        for ch in challengers:
+            ch_set = set(output["arms"][ch]["by_split"]["holdout"]["credited_institutions"])
+            challenger_comparisons[ch] = {
+                "gains": sorted(ch_set - baseline),
+                "losses": sorted(baseline - ch_set),
+            }
+        primary = "adaptive-recon" if "adaptive-recon" in challenger_comparisons else (
+            challengers[0] if challengers else None
+        )
+        if primary is not None:
+            gains = challenger_comparisons[primary]["gains"]
+            losses = challenger_comparisons[primary]["losses"]
         if any(arm["by_split"]["holdout"]["archive_misses"] for arm in output["arms"].values()):
             reasons.append("a held-out request missed the archive")
         if any(arm["by_split"]["holdout"]["invalid_archive_bodies"] for arm in output["arms"].values()):
@@ -299,18 +361,32 @@ def evaluate(archive: Archive, config, runs=None, reference: Reference | None = 
             reasons.append("a held-out replay run failed internally")
     if reasons:
         outcome = "inconclusive"
-    elif eligible["sitemap-families"] and len(gains) >= 2 and not losses:
-        outcome = "sitemap-families"
-    elif eligible["link-first"]:
-        outcome = "link-first"
     else:
-        outcome = "adopt_neither"
-    output["decision"] = {
+        winning = [
+            ch for ch in ("adaptive-recon", "sitemap-families")
+            if ch in challenger_comparisons
+            and eligible.get(ch)
+            and len(challenger_comparisons[ch]["gains"]) >= 2
+            and not challenger_comparisons[ch]["losses"]
+        ]
+        if winning:
+            outcome = max(
+                winning,
+                key=lambda ch: (len(challenger_comparisons[ch]["gains"]), ch == "adaptive-recon"),
+            )
+        elif eligible.get("link-first"):
+            outcome = "link-first"
+        else:
+            outcome = "adopt_neither"
+    decision = {
         "outcome": outcome, "reasons": reasons, "eligible_on_adjudicated_assertions": eligible,
         "heldout_gains": gains, "heldout_losses": losses,
-        "rule": "Zero unsupported positive display claims; adopt sitemap-families only for at least two net-new "
+        "rule": "Zero unsupported positive display claims; adopt a challenger only for at least two net-new "
                 "held-out institution credits and no baseline losses; otherwise eligible link-first or neither.",
     }
+    if len(challenger_comparisons) > 1 or "adaptive-recon" in challenger_comparisons:
+        decision["challenger_comparisons"] = challenger_comparisons
+    output["decision"] = decision
     output["blind_review_queue"] = [queue[key] for key in sorted(queue)]
     priority = Counter()
     for arm in output["arms"].values():

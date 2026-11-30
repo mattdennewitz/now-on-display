@@ -14,9 +14,28 @@ from pathlib import Path
 
 from .archive import START, Archive
 from .config import Config
-from .evaluation import POLICIES, evaluate, load_reference
+from .evaluation import ALL_POLICIES, POLICIES, evaluate, load_reference
 from .render import markdown
 from .store import Store, WriterLockedError, parse_seeds, writer_lock
+
+
+def _policies(value):
+    if value is None:
+        return POLICIES
+    if value.strip().lower() == "all":
+        return ALL_POLICIES
+    chosen = []
+    for item in value.split(","):
+        name = item.strip()
+        if not name:
+            continue
+        if name not in ALL_POLICIES:
+            raise argparse.ArgumentTypeError(f"unknown policy {name!r}; expected one of {', '.join(ALL_POLICIES)} or 'all'")
+        if name not in chosen:
+            chosen.append(name)
+    if not chosen:
+        raise argparse.ArgumentTypeError("expected at least one policy")
+    return tuple(chosen)
 
 
 def _campaign(name):
@@ -37,6 +56,10 @@ def _parser():
     replay.add_argument("--corpus", type=Path, required=True, help="manifest.json or the directory containing it")
     replay.add_argument("--config", type=Path, required=True)
     replay.add_argument("--campaign", type=_campaign, default="replay", help="resume this run or choose a name for a new run")
+    replay.add_argument(
+        "--policies", type=_policies, default=POLICIES,
+        help="comma-separated policies (link-first,sitemap-families,adaptive-recon) or 'all'",
+    )
     report = commands.add_parser("report", help="read a persisted experiment without opening any target")
     report.add_argument("--campaign", type=_campaign, required=True)
     for command in (replay, report):
@@ -74,6 +97,8 @@ def _replay(args):
     root = args.state / "replays" / args.campaign
     runs, inventory = {}, None
     frozen = {"manifest_sha256": archive.digest, "limits": config.model_dump(mode="json")}
+    if tuple(args.policies) != POLICIES:
+        frozen["policies"] = list(args.policies)
     runnable = archive.study["adequate"] and archive.response_count and reference_path.is_file()
     if runnable and config.campaign_request_limit < len(archive.sources) * config.source_request_limit:
         raise ValueError("campaign_request_limit would allow a cohort-wide cutoff in the matched replay")
@@ -85,7 +110,7 @@ def _replay(args):
 
             with ExitStack() as stack:
                 jobs = []
-                for policy in POLICIES:
+                for policy in args.policies:
                     store = stack.enter_context(Store(root / policy))
                     campaign = store.campaign(args.campaign, {**frozen, "policy": policy}, START)
                     jobs.append((store, archive, config, policy, campaign))
@@ -98,7 +123,7 @@ def _replay(args):
             payload = inventory.model_dump(mode="json", exclude={"adjudications"})
             inventory_sha256 = hashlib.sha256(_serialize(payload).encode()).hexdigest()
             _freeze(root / "reference-inventory.json", {"sha256": inventory_sha256})
-        result = evaluate(archive, config, runs, inventory)
+        result = evaluate(archive, config, runs, inventory, policies=args.policies)
         _write_json(root / "report.json", result)
     incomplete = any(run["status"] != "completed" for records in runs.values() for run in records)
     return result, 3 if result["decision"]["outcome"] == "inconclusive" or incomplete else 0

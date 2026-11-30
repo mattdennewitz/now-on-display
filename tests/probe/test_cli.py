@@ -281,3 +281,42 @@ def test_tampered_archive_body_cannot_clear_decision_gate(tmp_path, invoke):
     for arm in replay["arms"].values():
         assert arm["by_split"]["holdout"]["invalid_archive_bodies"] == 1
         assert not arm["strategies"][0]["pages"][origin + "/"]["fetched"]
+
+
+def test_cli_three_arm_replay_emits_decoupled_recon_metrics_and_markdown(tmp_path, invoke):
+    corpus = Corpus(tmp_path / "three-arm")
+    origin = "https://museum.example"
+    _, institution_id, labels = corpus.source(origin, "Fixture Museum")
+    obj_a = origin + "/exhibitions/show-a"
+    obj_b = origin + "/exhibitions/show-b"
+    obj_c = origin + "/exhibitions/show-c"
+    corpus.response(origin + "/robots.txt", 404)
+    corpus.response(origin + "/", 200, '<nav><a href="/about">About</a></nav>')
+    corpus.response(origin + "/about", 200, "<main><h1>About</h1></main>")
+    corpus.response(origin + "/sitemap.xml", 200, site_map(obj_a, obj_b, obj_c), content_type="application/xml")
+    corpus.response(obj_a, 200, item_page("Work A", "Fixture Museum", "On view in Gallery 2"), content_type="application/ld+json")
+    corpus.response(obj_b, 200, "<main><h1>Show B</h1></main>")
+    corpus.response(obj_c, 200, "<main><h1>Show C</h1></main>")
+    labels.append({
+        "url": obj_a, "fields": ["identified_artworks"],
+        "claims": [{
+            "subject": "Work A", "institution_id": institution_id, "assertion_type": "on_view",
+            "venue": "Gallery 2", "quote": "On view in Gallery 2", "location": "/displayStatus", "physical": True,
+        }],
+    })
+    corpus.freeze()
+
+    state = tmp_path / "state"
+    cfg = config(tmp_path)
+    report = json.loads(invoke(
+        "--state", state, "replay", "--corpus", corpus.path, "--config", cfg, "--policies", "all",
+    ).stdout)
+    assert set(report["arms"]) == {"link-first", "sitemap-families", "adaptive-recon"}
+    recon_arm = report["arms"]["adaptive-recon"]["by_split"]["holdout"]
+    assert recon_arm["useful_pages_discovered_rate"] == 1.0
+    assert recon_arm["useful_pages_fetched_rate"] == 1.0
+    assert recon_arm["recon_summary"]["readiness_counts"]
+    md = invoke("--state", state, "report", "--campaign", "replay", "--format", "markdown").stdout
+    assert "adaptive-recon" in md
+    assert "### Reconnaissance & Crawl Readiness" in md
+    assert "Useful pages discovered rate" in md

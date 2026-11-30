@@ -69,7 +69,8 @@ def test_one_direct_get_preserves_safe_metadata(wire, monkeypatch):
     assert connect.call_args.args[:4] == (socket.AF_INET, ("93.184.216.34", 80), "museum.example", False)
     assert request.split(b"\r\n") == [
         b"GET /exhibitions?view=on%20display HTTP/1.1", b"Host: museum.example",
-        f"User-Agent: {AGENT}".encode(), b"Accept: */*", b"Accept-Encoding: identity",
+        f"User-Agent: {AGENT}".encode(), b"Accept: */*",
+        f"Accept-Encoding: {capture_http._ACCEPT_ENCODING}".encode(),
         b"Connection: close", b"", b"",
     ]
     assert (result.status, result.error, result.body) == (200, None, b"<p>ok!")
@@ -204,3 +205,200 @@ def test_connect_uses_numeric_address_and_verified_tls_for_original_host(monkeyp
     factory.assert_called_once_with(capture_http.ssl.PROTOCOL_TLS_CLIENT)
     tls.load_default_certs.assert_called_once_with()
     tls.wrap_socket.assert_called_once_with(sock, server_hostname="museum.example")
+
+
+def test_multi_value_recon_headers_join_while_cookies_stay_stripped(wire):
+    wire(_response(
+        "200 OK",
+        (
+            b"Link: <https://museum.example/wp-json/>; rel=\"https://api.w.org/\"",
+            b"link: <https://museum.example/feed/>; rel=\"alternate\"",
+            b"Vary: Accept-Encoding",
+            b"Vary: Accept-Language",
+            b"Set-Cookie: session=secret",
+            b"X-Generator: WordPress 6.5",
+        ),
+        b"<html><body>ok</body></html>",
+    ))
+    result = _fetch()
+    assert result.error is None
+    assert "set-cookie" not in result.headers
+    assert result.headers["link"] == '<https://museum.example/wp-json/>; rel="https://api.w.org/", <https://museum.example/feed/>; rel="alternate"'
+    assert result.headers["vary"] == "Accept-Encoding, Accept-Language"
+    assert result.headers["x-generator"] == "WordPress 6.5"
+
+
+def test_streaming_sitemap_truncation_recovers_utf8_prefix(wire):
+    payload = b"<urlset>" + b"<url><loc>https://museum.example/a</loc></url>" + (b"x" * 64) + b"</urlset>"
+    wire(_response("200 OK", (b"Content-Type: application/xml", f"Content-Length: {len(payload)}".encode()), payload))
+    truncated = capture_http.fetch(
+        "https://museum.example/sitemap.xml", user_agent=AGENT, max_bytes=60, timeout=2, sitemap=True,
+        truncate_sitemap=True,
+    )
+    assert (truncated.status, truncated.error, truncated.truncated) == (200, None, True)
+    assert truncated.body == payload[:60]
+
+    gzipped = gzip.compress(payload)
+    wire(_response("200 OK", (b"Content-Encoding: gzip", b"Content-Type: text/xml"), gzipped))
+    gz_truncated = capture_http.fetch(
+        "https://museum.example/sitemap.xml", user_agent=AGENT, max_bytes=60, timeout=2, sitemap=True,
+        truncate_sitemap=True,
+    )
+    assert (gz_truncated.status, gz_truncated.error, gz_truncated.truncated) == (200, None, True)
+    assert gz_truncated.body == payload[:60]
+
+
+def test_brotli_and_deflate_decoding_and_truncation(wire):
+    import brotli
+    import zlib
+
+    # Brotli decode
+    html = b"<html><body><main>Brotli Exhibition</main></body></html>"
+    wire(_response("200 OK", (b"Content-Encoding: br", b"Content-Type: text/html"), brotli.compress(html)))
+    res = _fetch(limit=1024)
+    assert (res.status, res.error, res.body) == (200, None, html)
+
+    # Brotli sitemap truncation
+    sm = b"<urlset><url><loc>https://museum.example/x</loc></url>" + b"y" * 200 + b"</urlset>"
+    wire(_response("200 OK", (b"Content-Encoding: br", b"Content-Type: application/xml"), brotli.compress(sm)))
+    res_trunc = capture_http.fetch(
+        "https://museum.example/sitemap.xml", user_agent=AGENT, max_bytes=55, timeout=2, sitemap=True, truncate_sitemap=True,
+    )
+    assert (res_trunc.status, res_trunc.error, res_trunc.truncated) == (200, None, True)
+    assert res_trunc.body == sm[:55]
+
+    # Deflate raw (wbits=-15) and zlib-wrapped decode
+    co = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+    raw_deflate = co.compress(html) + co.flush()
+    wire(_response("200 OK", (b"Content-Encoding: deflate", b"Content-Type: text/html"), raw_deflate))
+    res_def = _fetch(limit=1024)
+    assert (res_def.status, res_def.error, res_def.body) == (200, None, html)
+
+
+def test_ipv6_fallback_to_ipv4_and_pooled_tls_context(monkeypatch):
+    # Reset cached context first
+    monkeypatch.setattr(capture_http, "_CACHED_TLS_CONTEXT", None)
+    ctx1 = capture_http._get_tls_context()
+    ctx2 = capture_http._get_tls_context()
+    assert ctx1 is ctx2
+
+    v6 = (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("2001:4860:4860::8888", 80, 0, 0))
+    dns = Mock(return_value=[v6, PUBLIC])
+    monkeypatch.setattr(capture_http.socket, "getaddrinfo", dns)
+
+    client, server = socket.socketpair()
+    attempts = []
+
+    def fake_connect(family, sockaddr, host, tls, deadline):
+        attempts.append((family, sockaddr))
+        if family == socket.AF_INET6:
+            raise OSError("network unreachable")
+        return client
+
+    monkeypatch.setattr(capture_http, "_connect", fake_connect)
+
+    def serve():
+        with server:
+            server.settimeout(3)
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                buf += server.recv(4096)
+            server.sendall(_response("200 OK", (b"Content-Type: text/html", b"Content-Length: 2"), b"ok"))
+
+    t = Thread(target=serve, daemon=True)
+    t.start()
+    res = _fetch(limit=1024)
+    assert (res.status, res.error, res.body) == (200, None, b"ok")
+    assert [a[0] for a in attempts] == [socket.AF_INET6, socket.AF_INET]
+
+
+def test_async_capture_client_handles_compression_ssrf_and_headers():
+    import asyncio
+    import brotli
+    import httpx
+
+    body_text = b"<html><body>Async Brotli</body></html>"
+    compressed = brotli.compress(body_text)
+
+    class _RawAsyncStream(httpx.AsyncByteStream):
+        def __init__(self, payload: bytes) -> None:
+            self._payload = payload
+
+        async def __aiter__(self):
+            yield self._payload
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/dup":
+            return httpx.Response(
+                302,
+                headers=[("location", "/a"), ("location", "/b")],
+            )
+        return httpx.Response(
+            200,
+            headers={
+                "content-type": "text/html; charset=utf-8",
+                "content-encoding": "br",
+                "set-cookie": "secret=1",
+                "link": '<https://museum.example/feed>; rel="alternate"',
+            },
+            stream=_RawAsyncStream(compressed),
+        )
+
+    async def run():
+        transport = httpx.MockTransport(handler)
+        async with capture_http.AsyncCaptureClient(transport=transport) as client:
+            assert client.http2_enabled is True
+            ok = await client.fetch(URL, user_agent=AGENT, max_bytes=1024, timeout=2.0)
+            dup = await client.fetch("http://museum.example/dup", user_agent=AGENT, max_bytes=1024, timeout=2.0)
+            denied = await client.fetch("http://127.0.0.1/", user_agent=AGENT, max_bytes=1024, timeout=2.0)
+            return ok, dup, denied
+
+    ok, dup, denied = asyncio.run(run())
+    assert (ok.status, ok.error, ok.body) == (200, None, body_text)
+    assert "set-cookie" not in ok.headers and "link" in ok.headers
+    assert (dup.status, dup.error, dup.body) == (302, "invalid_response_headers", None)
+    assert (denied.status, denied.error, denied.body) == (None, "destination_denied", None)
+
+
+def test_safe_async_network_backend_fallback_and_ssrf(monkeypatch):
+    import asyncio
+    import httpcore
+
+    calls = []
+
+    class FakeInnerBackend:
+        async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+            calls.append((host, port))
+            if ":" in host:
+                raise httpcore.ConnectError("v6 down")
+            return "v4-stream"
+
+        async def connect_unix_socket(self, *a, **kw):
+            raise AssertionError("unused")
+
+        async def sleep(self, s):
+            return None
+
+    v6 = (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("2001:4860:4860::8888", 443, 0, 0))
+    v4 = (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 443))
+    monkeypatch.setattr(capture_http.socket, "getaddrinfo", Mock(return_value=[v6, v4]))
+    backend = capture_http._SafeAsyncNetworkBackend(FakeInnerBackend())
+    stream = asyncio.run(backend.connect_tcp("museum.example", 443, timeout=2.0))
+    assert stream == "v4-stream"
+    assert calls == [("2001:4860:4860::8888", 443), ("93.184.216.34", 443)]
+
+    loopback = (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", 80))
+    monkeypatch.setattr(capture_http.socket, "getaddrinfo", Mock(return_value=[v4, loopback]))
+    with pytest.raises(capture_http._CaptureError, match="destination_denied"):
+        asyncio.run(backend.connect_tcp("museum.example", 80, timeout=2.0))
+
+
+def test_body_accumulator_truncates_when_first_chunk_exceeds_wire_limit():
+    acc = capture_http._BodyAccumulator({"content-type": "application/xml"}, max_bytes=32, sitemap=True, truncate_sitemap=True)
+    # First chunk alone exceeds wire_limit (= 32 + 64 KiB)
+    huge_chunk = b"<urlset><url><loc>https://m.example/1</loc></url>" + (b"x" * 70000)
+    stopped = acc.feed(huge_chunk)
+    assert stopped is True
+    raw, truncated = acc.finish(incomplete=True)
+    assert truncated is True
+    assert raw == huge_chunk[:32]

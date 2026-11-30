@@ -5,7 +5,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import datetime
 from heapq import heappop, heappush
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit
 from xml.etree.ElementTree import ParseError
 
 from defusedxml.common import DefusedXmlException
@@ -14,11 +14,18 @@ from protego import Protego
 from .budget import Attempt, Budget, ReplayClock
 from .classify import CLASSIFIER_VERSION, classify
 from .discovery import (
-    exhibition_priority_allowed, group_pages, html_links, is_asset, json_links, looks_like_sitemap,
-    path_variant, select_samples, sitemap_members, subtree, topics, url_topics,
+    cluster_families, exhibition_priority_allowed, group_pages, html_links, is_asset, json_links,
+    looks_like_sitemap, path_variant, select_adaptive_samples, select_samples, sitemap_members,
+    sitemap_priority, subtree, topics, url_topics,
 )
+from .html_parse import parse_html_bytes
+from .recon import _INVERTED_FACET_PARAMS, analyze as analyze_recon
 from .strategy import enrich
-from .urls import canonical_url, origin
+from .template_align import align_cluster, cluster_by_dom
+from .urls import canonical_host_equivalent, canonical_url, origin
+
+_BUILTIN_CLASSIFY = classify
+_BUILTIN_RECON = analyze_recon
 
 _REDIRECTS = {301, 302, 303, 307, 308}
 _BASELINE_TOPICS = {"collection", "exhibition", "object", "api"}
@@ -76,6 +83,7 @@ class Page:
     reason: str | None = None
     family: str | None = None
     family_parent: str | None = None
+    recon: dict | None = None
 
     def result(self):
         return {
@@ -84,31 +92,44 @@ class Page:
             "captured_at": self.captured_at, "http_status": self.http_status,
             "final_url": self.final_url, "reason": self.reason, "discovery_parent": self.parent,
             "family_key": self.family, "family_parent": self.family_parent,
+            "recon": self.recon,
         }
 
 
 class _Probe:
-    def __init__(self, store, archive, config, source, policy, run_id, clock, collector=None):
+    def __init__(self, store, archive, config, source, policy, run_id, clock, collector=None,
+                 *, run_template_alignment: bool = True):
         self.store = store
         self.config = config
         self.source = source
         self.run_id = run_id
         self.clock = clock
-        self.families_enabled = policy == "sitemap-families"
+        self.policy = policy
+        self.adaptive = policy == "adaptive-recon"
+        self.families_enabled = policy in {"sitemap-families", "adaptive-recon"}
         self.classify_pages = collector is None
+        self.run_template_alignment = run_template_alignment
         self.budget = Budget(
             store, archive, config, run_id, clock,
             reserve_samples=config.sample_reserve if self.families_enabled else 0,
             collector=collector,
         )
         self.entry = source["entry_url"]
+        self.canonical_entry_url = self.entry
+        self.canonical_redirect_candidate = None
         self.origin_roots = {origin(self.entry): self.entry}
         self.robots = {}
+        self.robots_statuses = {}
+        self.max_crawl_delay = 0
         self.urls = set()
         self.pages = {}
         self.listings = defaultdict(set)
+        self.nav_urls = set()
+        self.api_urls = set()
+        self.hreflang_en_urls = set()
         self.documents = {}
         self.document_queue = deque()
+        self.document_heap = []
         self.sitemaps_attempted = 0
         self.queries = defaultdict(set)
         self.current_links = {
@@ -116,10 +137,15 @@ class _Probe:
         } if config.prioritize_current_exhibitions and not self.families_enabled else {}
         self.frontier = {}
         self.classifications = {}
+        self.recons = {}
+        self._selectors = {}
+        self.verified_facet_paths = set()
+        self.attempt_by_url = {}
         self.access = {}
         self.skips = {}
         self.samples = []
         self.groups = {}
+        self.family_meta = {}
         self.stop = None
         self.truncated = False
 
@@ -162,8 +188,13 @@ class _Probe:
         query = urlsplit(url).query
         if not query:
             return True
-        queries = self.queries[path_variant(url)]
-        if query not in queries and len(queries) >= 3:
+        pvar = path_variant(url)
+        is_facet = pvar in self.verified_facet_paths or any(
+            _INVERTED_FACET_PARAMS.match(k) for k, _ in parse_qsl(query, keep_blank_values=True)
+        )
+        limit = 12 if is_facet else 3
+        queries = self.queries[pvar]
+        if query not in queries and len(queries) >= limit:
             return False
         queries.add(query)
         return True
@@ -189,11 +220,13 @@ class _Probe:
         self._page_state(url, page)
         return page
 
-    def _new_attempt(self, url, phase, delay, sitemap, *, required):
+    def _new_attempt(self, url, phase, delay, sitemap, *, required, truncate_sitemap=None):
         if self.stop:
             return None, self.stop
         self._save()
-        attempt, denial = self.budget.target(url, phase, delay=delay, is_sitemap=sitemap)
+        attempt, denial = self.budget.target(
+            url, phase, delay=delay, is_sitemap=sitemap, truncate_sitemap=truncate_sitemap,
+        )
         if denial in _LIMITS:
             self._note(url, "budget_deferred", detail=denial)
             if required:
@@ -202,7 +235,7 @@ class _Probe:
             self._note(url, denial)
         return attempt, denial
 
-    def _target(self, url, phase, delay, sitemap):
+    def _target(self, url, phase, delay, sitemap, *, truncate_sitemap=None):
         history = [
             item for item in self.budget.by_url.get(url, ())
             if phase == "sample" or item.row["phase"] == phase
@@ -211,12 +244,16 @@ class _Probe:
             attempt = history[-1]
             self.budget.replay(attempt)
         else:
-            attempt, denial = self._new_attempt(url, phase, delay, sitemap, required=True)
+            attempt, denial = self._new_attempt(
+                url, phase, delay, sitemap, required=True, truncate_sitemap=truncate_sitemap,
+            )
             if attempt is None:
                 return Outcome(reason=denial)
             history = self.budget.by_url[url]
         if attempt.retryable and len(history) == 1 and attempt.row["phase"] == phase:
-            retry, _ = self._new_attempt(url, phase, delay, sitemap, required=False)
+            retry, _ = self._new_attempt(
+                url, phase, delay, sitemap, required=False, truncate_sitemap=truncate_sitemap,
+            )
             if retry is not None:
                 attempt = retry
         if attempt.reason in {"rate_limited", "source_byte_limit", "deadline"}:
@@ -231,17 +268,20 @@ class _Probe:
         if outcome.successful:
             body = self.store.body(outcome.attempt.row["id"])
             result = Protego.parse(body.decode("utf-8-sig", errors="replace")), None
+            self.robots_statuses[base] = "ok"
         elif outcome.attempt and outcome.attempt.row["http_status"] == 404 and not outcome.attempt.row["error"]:
             result = Protego.parse(""), None
+            self.robots_statuses[base] = "404_allowed"
         elif outcome.reason in _LIMITS | {"sample_reserve", "host_cooldown", "rate_limited"}:
             return None, outcome.reason
         else:
             self._note(robots_url, "robots_unavailable", detail=outcome.reason)
             result = None, "robots_unavailable"
+            self.robots_statuses[base] = outcome.reason or "unavailable"
         self.robots[base] = result
         return result
 
-    def _fetch(self, url, phase, *, robots=False, sitemap=False):
+    def _fetch(self, url, phase, *, robots=False, sitemap=False, truncate_sitemap=None):
         original_origin = origin(url)
         seen = set()
         previous = None
@@ -251,7 +291,7 @@ class _Probe:
             seen.add(url)
             base = origin(url)
             delay = 0
-            if base not in self.origin_roots or (robots and base != original_origin):
+            if base not in self.origin_roots and not (robots and canonical_host_equivalent(original_origin, base)):
                 return Outcome(previous, "redirect_origin_denied")
             if not robots:
                 parser, denial = self._robot_rules(base, phase)
@@ -261,7 +301,9 @@ class _Probe:
                     self._note(url, "robots_disallowed")
                     return Outcome(previous, "robots_disallowed")
                 delay = parser.crawl_delay(self.config.user_agent) or 0
-            outcome = self._target(url, phase, delay, sitemap)
+                if delay > self.max_crawl_delay:
+                    self.max_crawl_delay = delay
+            outcome = self._target(url, phase, delay, sitemap, truncate_sitemap=truncate_sitemap)
             attempt = outcome.attempt
             if attempt is None:
                 return Outcome(previous, outcome.reason)
@@ -273,13 +315,40 @@ class _Probe:
             target = _url(location, url) if location else None
             if target is None or is_asset(target):
                 return Outcome(attempt, "redirect_target_denied")
-            if origin(target) not in self.origin_roots or (robots and origin(target) != original_origin):
+            target_origin = origin(target)
+            if target_origin not in self.origin_roots:
+                if canonical_host_equivalent(url, target):
+                    self.origin_roots.setdefault(target_origin, target if url == self.entry else target_origin + "/")
+                    if url == self.entry:
+                        self.canonical_entry_url = target
+                else:
+                    if not robots and url == self.entry and hop == 0 and attempt.row["http_status"] in {301, 308}:
+                        self.canonical_redirect_candidate = {
+                            "from": url, "to": target, "status": attempt.row["http_status"],
+                        }
+                        if self.config.allow_entry_permanent_redirect:
+                            self.origin_roots[target_origin] = target
+                            self.canonical_entry_url = target
+                        else:
+                            return Outcome(attempt, "redirect_origin_denied")
+                    else:
+                        return Outcome(attempt, "redirect_origin_denied")
+            if robots and not canonical_host_equivalent(original_origin, target_origin) and target_origin != original_origin:
                 return Outcome(attempt, "redirect_origin_denied")
             if not self._variant(target):
                 return Outcome(attempt, "query_variant_limit")
             previous = attempt
             url = target
         raise AssertionError("unreachable redirect state")
+
+    def _html_selector_for(self, attempt, body: bytes | None = None):
+        key = attempt.row["id"]
+        if key not in self._selectors:
+            raw = self.store.body(key) if body is None else body
+            ctype = attempt.row["headers"].get("content-type", "")
+            _, _, sel = parse_html_bytes(raw, ctype)
+            self._selectors[key] = sel
+        return self._selectors[key]
 
     def _classify(self, attempt):
         row = attempt.row
@@ -292,10 +361,31 @@ class _Probe:
             input_hash = digest.hexdigest()
             result = self.store.classification(key, input_hash, CLASSIFIER_VERSION)
             if result is None:
-                result = classify(url, body, content_type).model_dump(mode="json")
+                if classify is _BUILTIN_CLASSIFY:
+                    sel = self._html_selector_for(attempt, body)
+                    raw_cls = classify(url, body, content_type, selector=sel)
+                else:
+                    raw_cls = classify(url, body, content_type)
+                result = raw_cls.model_dump(mode="json")
                 self.store.save_classification(key, input_hash, CLASSIFIER_VERSION, result)
             self.classifications[key] = result
         return self.classifications[key]
+
+    def _recon(self, attempt):
+        row = attempt.row
+        key = row["id"]
+        if key not in self.recons:
+            body = self.store.body(key)
+            if analyze_recon is _BUILTIN_RECON:
+                sel = self._html_selector_for(attempt, body)
+                self.recons[key] = analyze_recon(
+                    row["final_url"], row["http_status"], row["headers"], body, selector=sel,
+                )
+            else:
+                self.recons[key] = analyze_recon(
+                    row["final_url"], row["http_status"], row["headers"], body,
+                )
+        return self.recons[key]
 
     def _fetch_page(self, url, phase, *, classify_page):
         page = self.pages[url]
@@ -306,16 +396,22 @@ class _Probe:
             page.http_status = attempt.row["http_status"]
             page.captured_at = attempt.row["captured_at"]
             page.final_url = attempt.row["final_url"]
+            if attempt.row["http_status"] is not None and attempt.row["http_status"] >= 400 and attempt.row["snapshot_hash"] is None:
+                page.recon = analyze_recon(page.final_url or url, page.http_status, attempt.row["headers"], None)
         if not outcome.successful:
             self._note(url, outcome.reason or "incomplete_response")
             self._page_state(url, page)
             return None
         page.fetched = True
         page.request_index = page.request_index or attempt.index
+        self.attempt_by_url[url] = attempt
+        if self.classify_pages:
+            page.recon = self._recon(attempt)
         if classify_page and self.classify_pages:
             page.classification = self._classify(attempt)
         self._page_state(url, page)
         if page.final_url != url:
+            self.attempt_by_url[page.final_url] = attempt
             final = self._add_page(page.final_url, url, labels=url_topics(page.final_url))
             if final is not None:
                 final.selected |= page.selected
@@ -325,6 +421,8 @@ class _Probe:
                 final.final_url = page.final_url
                 if page.classification is not None:
                     final.classification = page.classification
+                if page.recon is not None:
+                    final.recon = page.recon
                 final.request_index = final.request_index or page.request_index
                 final.reason = None
                 self._page_state(page.final_url, final)
@@ -342,6 +440,8 @@ class _Probe:
         self._pending(url, "sitemap", parent, "skipped" if reason else "discovered", reason=reason)
         if reason:
             self._note(url, reason)
+        elif self.adaptive:
+            heappush(self.document_heap, sitemap_priority(url))
         else:
             self.document_queue.append(url)
 
@@ -361,6 +461,9 @@ class _Probe:
             return []
         observed = defaultdict(set)
         current = {}
+        nav_targets = set()
+        api_targets = set()
+        en_alternates = set()
         parent_origin = origin(url)
         for link in links:
             target = _url(link.href, url)
@@ -368,6 +471,12 @@ class _Probe:
                 self._note(url, "invalid_link")
             elif target != url:
                 observed[target].update(link.explicit)
+                if link.in_nav:
+                    nav_targets.add(target)
+                if link.api or link.feed:
+                    api_targets.add(target)
+                if link.hreflang and link.hreflang.split("-", 1)[0] == "en":
+                    en_alternates.add(target)
                 if link.exhibition_priority and not link.api and (
                     target not in current or link.exhibition_priority == "landing"
                 ):
@@ -388,7 +497,9 @@ class _Probe:
             reason = None
             if is_asset(target):
                 reason = "asset"
-            elif base != parent_origin and not explicit & _EXTERNAL_TOPICS:
+            elif base not in self.origin_roots and canonical_host_equivalent(self.canonical_entry_url, target):
+                self.origin_roots.setdefault(base, base + "/")
+            elif base != parent_origin and not explicit & _EXTERNAL_TOPICS and not canonical_host_equivalent(parent_origin + "/", target):
                 reason = "unrelated_origin"
             elif base not in self.origin_roots:
                 if len(self.origin_roots) - 1 >= self.config.cross_origin_limit:
@@ -398,15 +509,29 @@ class _Probe:
             if reason is None:
                 if not self.families_enabled and not labels & _BASELINE_TOPICS:
                     reason = "not_link_first_topic"
-                elif self.families_enabled and not (self._within(target) or labels):
+                elif self.families_enabled and not (
+                    self._within(target) or labels or (self.adaptive and (target in nav_targets or target in en_alternates))
+                ):
                     reason = "out_of_scope"
             if self.families_enabled and reason is None and looks_like_sitemap(target):
                 self._add_document(target, url)
                 continue
             leaf = urlsplit(target).path.rstrip("/").rpartition("/")[2]
-            listing = bool((topics(leaf) | (explicit if base != parent_origin else set())) & _EXTERNAL_TOPICS)
+            is_nav_landing = self.adaptive and target in nav_targets and depth <= 1
+            is_en_alt = self.adaptive and target in en_alternates
+            listing = bool(
+                (topics(leaf) | (explicit if base != parent_origin else set())) & _EXTERNAL_TOPICS
+                or is_nav_landing
+                or is_en_alt
+            )
             page = self._add_page(target, url, labels=labels, listing=listing, reason=reason)
             if page is not None and reason is None and page.candidate:
+                if target in nav_targets:
+                    self.nav_urls.add(target)
+                if target in api_targets:
+                    self.api_urls.add(target)
+                if target in en_alternates:
+                    self.hreflang_en_urls.add(target)
                 self.listings[url].add(target)
                 eligible.append(target)
                 if priority:
@@ -416,31 +541,48 @@ class _Probe:
         return eligible
 
     def _sitemaps(self):
-        parser, _ = self._robot_rules(origin(self.entry), "discovery")
-        if parser is not None:
-            robots_url = origin(self.entry) + "/robots.txt"
-            declared = list(parser.sitemaps)
-            for value in declared or [origin(self.entry) + "/sitemap.xml"]:
-                if (url := _url(value, robots_url)) is None or is_asset(url):
-                    self._note(robots_url, "invalid_sitemap_url")
-                else:
-                    self._add_document(url, robots_url)
+        bases = [origin(self.canonical_entry_url)]
+        if origin(self.entry) not in bases:
+            bases.append(origin(self.entry))
+        for base in bases:
+            parser, _ = self._robot_rules(base, "discovery")
+            if parser is not None:
+                robots_url = base + "/robots.txt"
+                declared = list(parser.sitemaps)
+                for value in declared or [base + "/sitemap.xml"]:
+                    if (url := _url(value, robots_url)) is None or is_asset(url):
+                        self._note(robots_url, "invalid_sitemap_url")
+                    else:
+                        self._add_document(url, robots_url)
         self._inventory_documents()
 
+    def _next_document(self):
+        if self.adaptive:
+            return heappop(self.document_heap)[1] if self.document_heap else None
+        return self.document_queue.popleft() if self.document_queue else None
+
     def _inventory_documents(self):
-        while self.document_queue and not self.stop:
-            url = self.document_queue.popleft()
+        allow_truncated = self.adaptive or self.config.truncate_oversized_sitemaps
+        while (url := self._next_document()) is not None and not self.stop:
             parent = self.documents[url]
             if self.sitemaps_attempted >= self.config.sitemap_limit:
                 reason = "sitemap_limit"
             else:
-                outcome = self._fetch(url, "discovery", sitemap=True)
+                outcome = self._fetch(
+                    url, "discovery", sitemap=True, truncate_sitemap=allow_truncated,
+                )
                 self.sitemaps_attempted += int(outcome.attempt is not None)
                 reason = outcome.reason
                 if outcome.successful:
+                    if outcome.attempt.truncated:
+                        self._note(url, "sitemap_truncated")
+                        self.truncated = True
                     response_url = outcome.attempt.row["final_url"]
                     try:
-                        for is_document, value in sitemap_members(self.store.body(outcome.attempt.row["id"])):
+                        for is_document, value in sitemap_members(
+                            self.store.body(outcome.attempt.row["id"]),
+                            allow_truncated=allow_truncated,
+                        ):
                             target = _url(value, response_url)
                             if target is None or is_asset(target):
                                 self._note(url, "invalid_sitemap_url")
@@ -454,8 +596,11 @@ class _Probe:
                                 labels = url_topics(target)
                                 target_reason = None
                                 if origin(target) not in self.origin_roots:
-                                    target_reason = "unrelated_origin"
-                                elif not self._within(target) and not labels:
+                                    if canonical_host_equivalent(self.canonical_entry_url, target):
+                                        self.origin_roots.setdefault(origin(target), origin(target) + "/")
+                                    else:
+                                        target_reason = "unrelated_origin"
+                                if target_reason is None and not self._within(target) and not labels:
                                     target_reason = "out_of_scope"
                                 self._add_page(target, url, labels=labels, reason=target_reason)
                     except (ParseError, DefusedXmlException):
@@ -489,24 +634,36 @@ class _Probe:
             if item[0] not in visited:
                 yield item
 
+    def _discovery_budget_exhausted(self):
+        if not self.adaptive or self.max_crawl_delay <= 2:
+            return False
+        feasible = max(2, self.config.deadline_seconds // max(2, int(self.max_crawl_delay)))
+        if feasible >= self.config.source_request_limit:
+            return False
+        discovery_cap = max(2, feasible - min(self.config.sample_reserve, max(2, feasible // 2)))
+        return len(self.budget.attempts) >= discovery_cap
+
     def _discover(self):
         self._add_page(self.entry, None, labels=url_topics(self.entry), listing=True)
         visited = {self.entry}
         levels = {}
-        if (attempt := self._fetch_page(self.entry, "discovery", classify_page=not self.families_enabled)) is not None:
+        classify_discovery = not self.families_enabled or self.adaptive
+        if (attempt := self._fetch_page(self.entry, "discovery", classify_page=classify_discovery)) is not None:
             visited.add(attempt.row["final_url"])
             if links := self._links(attempt, 1):
                 levels[1] = set(links)
-        if self.families_enabled and not self.stop:
+        if self.families_enabled and not self.stop and not self._discovery_budget_exhausted():
             self._sitemaps()
-        while levels and not self.stop:
+        while levels and not self.stop and not self._discovery_budget_exhausted():
             depth = min(levels)
             for url, observed_depth in self._discovery_order(levels.pop(depth), visited, depth):
+                if self._discovery_budget_exhausted():
+                    break
                 page = self.pages[url]
                 if self.families_enabled and not page.listing:
                     continue
                 visited.add(url)
-                attempt = self._fetch_page(url, "discovery", classify_page=not self.families_enabled)
+                attempt = self._fetch_page(url, "discovery", classify_page=classify_discovery)
                 if attempt is not None:
                     visited.add(attempt.row["final_url"])
                     # An expedited page's ordinary children remain at their
@@ -516,17 +673,75 @@ class _Probe:
                         levels.setdefault(next_depth, set()).update(links)
                 if self.stop:
                     break
-            if self.families_enabled and not self.stop:
+            if self.families_enabled and not self.stop and not self._discovery_budget_exhausted():
                 self._inventory_documents()
+
+    def _verify_discovered_endpoints(self):
+        """In adaptive-recon, spend up to 2 remaining slots verifying passive facet/API/feed endpoints."""
+        if not self.adaptive or self.stop:
+            return
+        priority_kinds = {
+            "inverted_facet": 0, "wp_json": 1, "iiif": 2, "feed": 3, "api": 4, "graphql": 5,
+        }
+        candidates = []
+        for page_url, page in sorted(self.pages.items()):
+            if not page.recon:
+                continue
+            for ep in page.recon.get("discovered_endpoints", []):
+                ep_url = ep.get("url")
+                kind = ep.get("kind")
+                if not ep_url or kind not in priority_kinds:
+                    continue
+                if kind == "inverted_facet" and ep.get("source") == "form_action" and not urlsplit(ep_url).query:
+                    matched_param = next(
+                        (p for p in ep.get("params", ()) if _INVERTED_FACET_PARAMS.match(p)),
+                        None,
+                    )
+                    if matched_param:
+                        ep_url = _url(f"{ep_url}?{matched_param}=1", ep_url) or ep_url
+                if origin(ep_url) not in self.origin_roots or is_asset(ep_url):
+                    continue
+                if ep_url in self.pages and self.pages[ep_url].fetched:
+                    continue
+                candidates.append((priority_kinds[kind], ep_url, page_url, kind))
+        probed = 0
+        seen = set()
+        for _, ep_url, parent_url, kind in sorted(candidates):
+            if self.stop or probed >= 2:
+                break
+            if ep_url in seen:
+                continue
+            seen.add(ep_url)
+            if kind == "inverted_facet":
+                self.verified_facet_paths.add(path_variant(ep_url))
+                labels = {"collection", "exhibition"}
+            else:
+                labels = {"api"}
+            page = self._add_page(ep_url, parent_url, labels=labels, listing=True)
+            if page is None:
+                continue
+            page.selected = True
+            page.processed = False
+            self._page_state(ep_url, page)
+            self._save()
+            self._fetch_page(ep_url, "sample", classify_page=True)
+            probed += 1
 
     def _sample(self):
         candidates = {url for url, page in self.pages.items() if page.candidate}
         recognized = {url for url in candidates if self.pages[url].topics & _RECOGNIZED_TOPICS}
-        self.groups = group_pages(candidates, self.listings)
-        chosen = select_samples(
-            self.source["source_id"], self.groups, recognized,
-            self.config.family_limit, self.config.samples_per_family,
-        )
+        if self.adaptive:
+            self.groups, self.family_meta = cluster_families(candidates, self.listings, self.nav_urls)
+            chosen = select_adaptive_samples(
+                self.source["source_id"], self.groups, self.family_meta, recognized,
+                self.nav_urls, self.api_urls, self.config.family_limit, self.config.samples_per_family,
+            )
+        else:
+            self.groups = group_pages(candidates, self.listings)
+            chosen = select_samples(
+                self.source["source_id"], self.groups, recognized,
+                self.config.family_limit, self.config.samples_per_family,
+            )
         self._save()
         self.samples = self.store.freeze_samples(self.run_id, chosen, self.clock.stamp())
         selected = {sample["url"] for sample in self.samples}
@@ -549,6 +764,8 @@ class _Probe:
                 break
             url = sample["url"]
             self._fetch_page(url, "sample", classify_page=True)
+        if self.adaptive:
+            self._verify_discovered_endpoints()
 
     def execute(self):
         self._discover()
@@ -580,22 +797,49 @@ class _Probe:
         for sample in self.samples:
             key = sample["family_key"]
             families.setdefault(key, {"urls": [], "samples": [], "mixed": False, "label": None})["samples"].append(sample["url"])
-        for family in families.values():
+        for fkey, family in families.items():
             labels = {
                 result["page_type"] for url in family["samples"]
                 if (result := self.pages[url].classification) is not None
             }
             family["mixed"] = len(labels) > 1
             family["label"] = next(iter(labels)) if len(labels) == 1 else None
+            if self.classify_pages and self.run_template_alignment:
+                aligned_inputs = []
+                for url in dict.fromkeys([*family["samples"], *family["urls"]]):
+                    if len(aligned_inputs) >= 5:
+                        break
+                    page = self.pages.get(url)
+                    att = self.attempt_by_url.get(url)
+                    if page and page.fetched and att and (page.recon or {}).get("dom_fingerprint"):
+                        aligned_inputs.append((
+                            url,
+                            self.store.body(att.row["id"]),
+                            att.row["headers"].get("content-type", ""),
+                            self._selectors.get(att.row["id"]),
+                        ))
+                if len(aligned_inputs) >= 2 and (alignment := align_cluster(aligned_inputs)):
+                    family["template_alignment"] = alignment
+                    self.family_meta.setdefault(fkey, {})["template_alignment"] = alignment
+        dom_clusters = cluster_by_dom({
+            url: (recon["dom_fingerprint"], recon["dom_shingles"])
+            for url, page in self.pages.items()
+            if page.fetched and (recon := page.recon) and recon.get("dom_shingles")
+        }) if (self.classify_pages and self.run_template_alignment) else []
         return {
             "schema_version": 1, "source_id": self.source["source_id"], "entry_url": self.entry,
+            "canonical_entry_url": self.canonical_entry_url,
+            "canonical_redirect_candidate": self.canonical_redirect_candidate,
+            "robots_statuses": self.robots_statuses,
+            "crawl_delay": self.max_crawl_delay,
             "institutions": self.source["institutions"], "status": status, "stop_reason": reason,
             "pages": {url: self.pages[url].result() for url in sorted(self.pages)},
             "attempts": [
                 {key: attempt.row[key] for key in ("url", "phase", "http_status", "error", "bytes", "elapsed_ms")}
                 for attempt in self.budget.attempts
             ],
-            "samples": self.samples, "families": families,
+            "samples": self.samples, "families": families, "family_meta": self.family_meta,
+            "dom_clusters": dom_clusters,
             "access": list(self.access.values()), "skips": list(self.skips.values()),
             "inventory_truncated": self.truncated, "sitemap_documents_processed": self.sitemaps_attempted,
         }
@@ -603,7 +847,7 @@ class _Probe:
 
 def run_arm(store, archive, config, policy, campaign_id, collector=None):
     """Execute an archive policy, optionally filling it in an authorized collection run."""
-    if policy not in {"link-first", "sitemap-families"}:
+    if policy not in {"link-first", "sitemap-families", "adaptive-recon"}:
         raise ValueError("unknown replay policy")
     clock = ReplayClock(datetime.fromisoformat(store.campaign_time(campaign_id)))
     results = []
@@ -630,46 +874,16 @@ def run_arm(store, archive, config, policy, campaign_id, collector=None):
 
 
 def run_arms(jobs, *, on_result=None):
-    """Run the jobs under one normal Scrapy/Twisted process lifecycle.
+    """Run bounded probe jobs sequentially without a global reactor.
 
-    The scheduler admits every target before either reading its immutable archive
-    response or invoking an explicit collector. Scrapy has no download handlers.
+    Each arm admits every target through Budget before reading an immutable
+    archive response or invoking an explicit collector.
     """
-    from scrapy import Spider, signals
-    from scrapy.crawler import CrawlerProcess
-
     jobs = tuple(jobs)
     results = []
-    errors = []
-
-    class _Replay(Spider):
-        name = "archive-replay"
-
-        @classmethod
-        def from_crawler(cls, crawler, *args, **kwargs):
-            spider = super().from_crawler(crawler, *args, **kwargs)
-            crawler.signals.connect(spider.replay, signal=signals.spider_opened)
-            return spider
-
-        def replay(self):
-            try:
-                for job in jobs:
-                    records = run_arm(*job)
-                    results.append(records)
-                    if on_result is not None:
-                        on_result(job, records)
-            except Exception as exc:
-                errors.append(exc)
-
-    process = CrawlerProcess({
-        "DOWNLOAD_HANDLERS_BASE": {}, "DOWNLOAD_HANDLERS": {}, "ROBOTSTXT_OBEY": False,
-        "RETRY_ENABLED": False, "REDIRECT_ENABLED": False, "METAREFRESH_ENABLED": False,
-        "TELNETCONSOLE_ENABLED": False, "COOKIES_ENABLED": False, "LOG_ENABLED": False,
-    })
-    process.crawl(_Replay)
-    process.start(install_signal_handlers=False)
-    if errors:
-        raise errors[0]
-    if len(results) != len(jobs):
-        raise RuntimeError("Scrapy process stopped before all crawl jobs completed")
+    for job in jobs:
+        records = run_arm(*job)
+        results.append(records)
+        if on_result is not None:
+            on_result(job, records)
     return results

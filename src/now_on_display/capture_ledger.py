@@ -131,7 +131,7 @@ class CaptureLedger:
         return None
 
     def capture(self, url: str, *, delay: int | float, timeout: float, limit: int,
-                sitemap: bool) -> ArchivedResponse:
+                sitemap: bool, truncate_sitemap: bool = False) -> ArchivedResponse:
         url = canonical_url(url)
         cached = self.get(url)
         if cached is not None:
@@ -152,7 +152,13 @@ class CaptureLedger:
         # before invoking transport. Neither is based on response completion.
         started = time.time()
         self._starts[host] = (time.monotonic(), delay)
-        result = self.fetch(url, user_agent=self.user_agent, max_bytes=limit, timeout=timeout, sitemap=sitemap)
+        if truncate_sitemap:
+            result = self.fetch(
+                url, user_agent=self.user_agent, max_bytes=limit, timeout=timeout,
+                sitemap=sitemap, truncate_sitemap=True,
+            )
+        else:
+            result = self.fetch(url, user_agent=self.user_agent, max_bytes=limit, timeout=timeout, sitemap=sitemap)
         if (sent := getattr(result, "sent_monotonic", None)) is not None:
             started = time.time() - (time.monotonic() - sent)
             self._starts[host] = (sent, delay)

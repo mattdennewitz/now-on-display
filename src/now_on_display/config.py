@@ -33,13 +33,20 @@ class Config(BaseModel):
     deadline_seconds: PositiveInt = 600
     sample_reserve: PositiveInt = 12
     prioritize_current_exhibitions: bool = False
+    allow_entry_permanent_redirect: bool = False
+    truncate_oversized_sitemaps: bool = False
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler: SerializerFunctionWrapHandler):
         data = handler(self)
         # Keep pre-opt-in capture ledgers and replay fingerprints byte-compatible.
-        if not self.prioritize_current_exhibitions:
-            data.pop("prioritize_current_exhibitions", None)
+        for key in (
+            "prioritize_current_exhibitions",
+            "allow_entry_permanent_redirect",
+            "truncate_oversized_sitemaps",
+        ):
+            if not getattr(self, key):
+                data.pop(key, None)
         return data
 
     @field_validator("user_agent")

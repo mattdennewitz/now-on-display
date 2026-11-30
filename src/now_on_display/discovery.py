@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import math
 import re
+import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass
 from email.message import Message
@@ -13,17 +15,45 @@ from urllib.parse import parse_qsl, quote, urlsplit
 
 from defusedxml.ElementTree import iterparse
 from xml.etree.ElementTree import ParseError
-from scrapy import Selector
+from parsel import Selector
 
 from .adapters import iiif_documents, is_omeka, kinds, unpack
 from .urls import origin
 
 _TOPICS = {
-    "collection": {"collection", "collections"},
-    "exhibition": {"exhibition", "exhibitions", "exhibit", "exhibits"},
-    "object": {"artwork", "artworks", "object", "objects", "works"},
-    "api": {"api", "iiif", "omeka", "json"},
-    "visit": {"visit", "visiting"},
+    "collection": {
+        "collection", "collections", "catalogue", "catalog",
+        "sammlung", "sammlungen", "collectie", "collecties",
+        "coleccion", "colecciones", "collezione", "collezioni",
+        "samling", "samlingar", "kokoelma", "kokoelmat",
+        "zbiory", "kolekcja", "sbirky", "krajuma", "kolekcija",
+    },
+    "exhibition": {
+        "exhibition", "exhibitions", "exhibit", "exhibits",
+        "ausstellung", "ausstellungen", "exposition", "expositions",
+        "tentoonstelling", "tentoonstellingen", "exposicion", "exposiciones",
+        "mostra", "mostre", "utstallning", "utstallningar",
+        "udstilling", "udstillinger", "nayttely", "nayttelyt",
+        "wystawa", "wystawy", "vystava", "vystavy",
+        "izstade", "izstades", "paroda", "parodos", "kiallitas", "expozitii",
+    },
+    "object": {
+        "artwork", "artworks", "object", "objects", "works",
+        "werk", "werke", "kunstwerk", "kunstwerke",
+        "oeuvre", "oeuvres", "kunstwerken",
+        "obra", "obras", "opera", "opere",
+        "konstverk", "teos", "teokset", "dziela", "dielo", "darbi",
+    },
+    "api": {
+        "api", "iiif", "omeka", "json", "jsonapi", "graphql",
+        "opendata", "oai", "rss", "atom", "feed", "feeds",
+    },
+    "visit": {
+        "visit", "visiting",
+        "besuch", "besuchen", "visiter", "visite",
+        "bezoek", "bezoeken", "visita", "visitar",
+        "besok", "vierailu", "zwiedzanie", "apmeklejums",
+    },
     "sitemap": {"sitemap", "sitemaps"},
 }
 _ASSET = re.compile(
@@ -65,8 +95,17 @@ _EXHIBITION_VISIBLE = (
 )
 
 
+_FOLD_CHARS = str.maketrans({"œ": "oe", "æ": "ae", "ß": "ss", "ø": "o", "ł": "l"})
+
+
+def _fold(text):
+    lowered = text.lower().translate(_FOLD_CHARS)
+    decomposed = unicodedata.normalize("NFKD", lowered)
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
+
 def topics(text):
-    words = set(_WORDS.findall(text.lower()))
+    words = set(_WORDS.findall(_fold(text)))
     return {topic for topic, terms in _TOPICS.items() if terms & words}
 
 
@@ -196,10 +235,19 @@ class Link:
     label: str
     api: bool = False
     exhibition_priority: Literal["landing", "detail"] | None = None
+    in_nav: bool = False
+    rel: str = ""
+    hreflang: str | None = None
+    feed: bool = False
 
     @property
     def explicit(self):
-        return topics(self.label) | ({"api"} if self.api else set())
+        return topics(self.label) | ({"api"} if self.api or self.feed else set())
+
+
+_FEED_MIMES = {
+    "application/rss+xml", "application/atom+xml", "application/feed+json", "application/rdf+xml",
+}
 
 
 class _Links(HTMLParser):
@@ -208,31 +256,48 @@ class _Links(HTMLParser):
         self.links = []
         self.anchor = None
         self.hidden = None
+        self.nav_depth = 0
         self.priorities = priorities or {}
 
     def handle_starttag(self, tag, attrs):
         if tag in {"script", "style"}:
             self.hidden = tag
+        if tag in {"nav", "header"}:
+            self.nav_depth += 1
         if tag not in {"a", "area", "link"} or self.hidden:
             return
         attributes = dict(attrs)
         href = attributes.get("href")
         if not href:
             return
+        rel = (attributes.get("rel") or "").lower()
+        rels = set(rel.split())
         mime = (attributes.get("type") or "").lower().partition(";")[0].strip()
-        api = mime.endswith(("/json", "+json")) or "iiif" in (attributes.get("rel") or "").lower().split()
-        if tag == "link" and not api:
+        feed = mime in _FEED_MIMES
+        api = (
+            mime.endswith(("/json", "+json"))
+            or "iiif" in rels
+            or "https://api.w.org/" in rels
+            or feed
+        )
+        hreflang = (attributes.get("hreflang") or "").strip().lower() or None
+        if tag == "link" and not (api or (hreflang and "alternate" in rels) or "next" in rels):
             return
         labels = [attributes.get("aria-label") or "", attributes.get("title") or ""]
         if tag == "a":
             self._end_anchor()
-            self.anchor = href, labels, api
+            self.anchor = href, labels, api, self.nav_depth > 0, rel, hreflang, feed
         else:
-            self.links.append(Link(href, " ".join(labels), api))
+            self.links.append(Link(
+                href, " ".join(labels), api, in_nav=self.nav_depth > 0,
+                rel=rel, hreflang=hreflang, feed=feed,
+            ))
 
     def handle_endtag(self, tag):
         if tag == self.hidden:
             self.hidden = None
+        elif tag in {"nav", "header"} and self.nav_depth > 0:
+            self.nav_depth -= 1
         elif tag == "a":
             self._end_anchor()
 
@@ -242,8 +307,11 @@ class _Links(HTMLParser):
 
     def _end_anchor(self):
         if self.anchor is not None:
-            href, labels, api = self.anchor
-            self.links.append(Link(href, " ".join(labels), api, self.priorities.get(href)))
+            href, labels, api, in_nav, rel, hreflang, feed = self.anchor
+            self.links.append(Link(
+                href, " ".join(labels), api, self.priorities.get(href),
+                in_nav=in_nav, rel=rel, hreflang=hreflang, feed=feed,
+            ))
             self.anchor = None
 
     def close(self):
@@ -279,15 +347,19 @@ def json_links(body):
         return value if isinstance(value, list) else [value]
 
     for record, _ in iiif_documents(document, ""):
-        if record["type"] == "Collection":
-            for item in records(record.get("items")):
-                if isinstance(item, dict) and item.get("type") in ("Collection", "Manifest"):
-                    add(item.get("id"), item["type"])
+        rtype = record.get("type") or record.get("@type")
+        if rtype in ("Collection", "sc:Collection"):
+            for key in ("items", "manifests", "collections"):
+                for item in records(record.get(key)):
+                    if isinstance(item, dict) and (item.get("type") or item.get("@type")) in (
+                        "Collection", "Manifest", "sc:Collection", "sc:Manifest",
+                    ):
+                        add(item.get("id") or item.get("@id"), item.get("type") or item.get("@type"))
         for resource in records(record.get("seeAlso")):
             if isinstance(resource, dict):
                 mime = resource.get("format")
                 if mime is None or isinstance(mime, str) and ("json" in mime.lower() or "xml" in mime.lower()):
-                    add(resource.get("id"), "IIIF seeAlso")
+                    add(resource.get("id") or resource.get("@id"), "IIIF seeAlso")
     if is_omeka(document):
         for record, _ in unpack(document):
             if {"o:Item", "o:ItemSet"} & set(kinds(record)):
@@ -297,33 +369,82 @@ def json_links(body):
     return links
 
 
-def sitemap_members(body):
-    """Yield (is_document, location) for direct sitemap records only."""
+def sitemap_members(body, *, allow_truncated=False):
+    """Yield (is_document, location) for sitemap XML, RSS, or Atom feeds."""
     depth = 0
     root = None
+    root_name = None
     record = None
     record_tag = None
     is_document = False
-    for event, element in iterparse(BytesIO(body), events=("start", "end"), forbid_dtd=True):
-        name = element.tag.rsplit("}", 1)[-1]
-        if event == "start":
-            depth += 1
-            if depth == 1:
-                if name not in {"sitemapindex", "urlset"}:
-                    raise ParseError("not a sitemap document")
-                root = element
-                is_document = name == "sitemapindex"
-                record_tag = "sitemap" if is_document else "url"
-            elif depth == 2:
-                record = name == record_tag
-            continue
-        if depth == 3 and record and name == "loc" and element.text:
-            if location := element.text.strip():
-                yield is_document, location
-        if depth == 2:
-            root.remove(element)
-        element.clear()
-        depth -= 1
+    try:
+        for event, element in iterparse(BytesIO(body), events=("start", "end"), forbid_dtd=True):
+            name = element.tag.rsplit("}", 1)[-1]
+            if event == "start":
+                depth += 1
+                if depth == 1:
+                    if name not in {"sitemapindex", "urlset", "rss", "feed"}:
+                        raise ParseError("not a sitemap document")
+                    root = element
+                    root_name = name
+                    is_document = name == "sitemapindex"
+                    record_tag = {
+                        "sitemapindex": "sitemap", "urlset": "url",
+                        "rss": "item", "feed": "entry",
+                    }[name]
+                elif root_name in {"sitemapindex", "urlset"} and depth == 2:
+                    record = name == record_tag
+                elif root_name == "rss" and depth == 3:
+                    record = name == "item"
+                elif root_name == "feed" and depth == 2:
+                    record = name == "entry"
+                elif root_name == "feed" and depth == 3 and record and name == "link":
+                    rel = (element.attrib.get("rel") or "alternate").lower()
+                    if rel in {"alternate", ""} and (href := (element.attrib.get("href") or "").strip()):
+                        yield False, href
+                continue
+            if root_name in {"sitemapindex", "urlset"} and depth == 3 and record and name == "loc" and element.text:
+                if location := element.text.strip():
+                    yield is_document, location
+            elif root_name == "rss" and depth == 4 and record and name == "link" and element.text:
+                if location := element.text.strip():
+                    yield False, location
+            if (root_name == "rss" and depth == 3) or (root_name != "rss" and depth == 2):
+                if root is not None and root_name != "rss":
+                    root.remove(element)
+            element.clear()
+            depth -= 1
+    except ParseError:
+        if not (allow_truncated and root_name in {"sitemapindex", "urlset", "rss", "feed"}):
+            raise
+
+
+_HEX_ID = re.compile(r"^[0-9a-f]{8,}$", re.I)
+_SLUG_HEX = re.compile(r"^(.+?)(--|[-_])([0-9a-f]{8,})$", re.I)
+_YEAR = re.compile(r"^(?:19|20)\d{2}$")
+_DATE = re.compile(r"^\d{4}-\d{2}(?:-\d{2})?$")
+_ISO_LOCALES = frozenset({
+    "en", "fr", "de", "nl", "es", "it", "sv", "da", "fi", "pl", "lv", "lt",
+    "pt", "cs", "hu", "ro", "el", "et", "sk", "sl", "bg", "hr", "ga", "mt",
+})
+_SITEMAP_HIGH_SIGNAL = (
+    "exhibition", "collection", "artwork", "object", "work", "show", "ausstellung",
+    "sammlung", "exposition", "tentoonstelling", "mostra", "page", "main",
+)
+_SITEMAP_LOW_SIGNAL = (
+    "post", "news", "blog", "press", "author", "tag", "category", "attachment",
+    "product", "shop", "store", "media", "video", "audio", "user", "archive",
+)
+
+
+def sitemap_priority(url: str) -> tuple[int, str]:
+    """Order child sitemaps structurally: exhibitions/collections before blog/tag noise."""
+    folded = _fold(urlsplit(url).path)
+    if any(tok in folded for tok in _SITEMAP_HIGH_SIGNAL):
+        return (0, url)
+    if any(tok in folded for tok in _SITEMAP_LOW_SIGNAL):
+        return (2, url)
+    return (1, url)
 
 
 def _segment(value):
@@ -331,6 +452,22 @@ def _segment(value):
         return "{number}"
     if _UUID.fullmatch(value):
         return "{uuid}"
+    return value
+
+
+def _smart_segment(value):
+    if value.isascii() and value.isdecimal():
+        return "{number}"
+    if _UUID.fullmatch(value):
+        return "{uuid}"
+    if _DATE.fullmatch(value):
+        return "{date}"
+    if _YEAR.fullmatch(value):
+        return "{year}"
+    if _HEX_ID.fullmatch(value):
+        return "{hex_id}"
+    if match := _SLUG_HEX.fullmatch(value):
+        return "{slug}" + match.group(2) + "{hex_id}"
     return value
 
 
@@ -366,6 +503,115 @@ def group_pages(candidates, listings):
     return groups
 
 
+def cluster_families(candidates, listings, nav_urls=()):
+    """Structural trie-based URL clustering across all discovered URLs (sitemap + HTML + API)."""
+    nav_set = set(nav_urls)
+    parsed = {}
+    locale_groups = defaultdict(set)
+    for url in sorted(candidates):
+        parts = urlsplit(url)
+        raw_segs = [seg for seg in parts.path.split("/") if seg]
+        norm_segs = [_smart_segment(seg) for seg in raw_segs]
+        trailing = "/" if len(raw_segs) > 0 and parts.path.endswith("/") else ""
+        keys = query_keys(url)
+        q_suffix = "?" + "&".join(quote(k, safe="") for k in keys) if keys else ""
+        base_origin = origin(url)
+        locale = norm_segs[0].lower() if norm_segs and norm_segs[0].lower() in _ISO_LOCALES else None
+        if locale:
+            locale_groups[(base_origin, tuple(norm_segs[1:]), q_suffix)].add(locale)
+        parsed[url] = {
+            "origin": base_origin,
+            "segs": norm_segs,
+            "trailing": trailing,
+            "q_suffix": q_suffix,
+            "keys": keys,
+            "locale": locale,
+            "is_nav": url in nav_set,
+        }
+
+    # Merge leading locale prefixes when >=2 distinct locales share either the exact
+    # remaining path OR the immediate post-locale section (e.g. /en/exhibitions/* & /fr/exhibitions/*).
+    section_locales = defaultdict(set)
+    for info in parsed.values():
+        if info["locale"] and len(info["segs"]) >= 2:
+            section_locales[(info["origin"], info["segs"][1])].add(info["locale"])
+    merged_locale_keys = {
+        key for key, locs in locale_groups.items() if len(locs) >= 2
+    }
+    merged_sections = {
+        key for key, locs in section_locales.items() if len(locs) >= 2
+    }
+    for info in parsed.values():
+        if not info["locale"]:
+            continue
+        exact_hit = (info["origin"], tuple(info["segs"][1:]), info["q_suffix"]) in merged_locale_keys
+        section_hit = len(info["segs"]) >= 2 and (info["origin"], info["segs"][1]) in merged_sections
+        if exact_hit or section_hit:
+            info["segs"] = ["{locale}", *info["segs"][1:]]
+
+    # Top-down prefix-tree fanout collapsing across all path depths.
+    max_depth = max((len(info["segs"]) for info in parsed.values()), default=0)
+    for depth_idx in range(max_depth):
+        buckets = defaultdict(list)
+        for url, info in parsed.items():
+            if len(info["segs"]) > depth_idx:
+                buckets[(info["origin"], tuple(info["segs"][:depth_idx]))].append((url, info))
+        for _prefix, items in buckets.items():
+            # Count distinct non-placeholder segments at depth_idx that are not standalone nav roots.
+            distinct_non_nav = {
+                info["segs"][depth_idx]
+                for _url, info in items
+                if not info["segs"][depth_idx].startswith("{")
+                and not (info["is_nav"] and len(info["segs"]) == depth_idx + 1)
+            }
+            if len(distinct_non_nav) >= 3:
+                for _url, info in items:
+                    seg = info["segs"][depth_idx]
+                    if not seg.startswith("{") and not (info["is_nav"] and len(info["segs"]) == depth_idx + 1):
+                        info["segs"][depth_idx] = "{slug}"
+
+    # Re-evaluate leading locale merging after structural {slug} collapsing so
+    # multilingual template families like /en/exhibitions/{slug} and /fr/exhibitions/{slug} unite.
+    post_locale_groups = defaultdict(set)
+    for info in parsed.values():
+        if info["locale"]:
+            post_locale_groups[(info["origin"], tuple(info["segs"][1:]), info["q_suffix"])].add(info["locale"])
+    merged_post_locales = {
+        key for key, locs in post_locale_groups.items() if len(locs) >= 2
+    }
+    for info in parsed.values():
+        if info["locale"] and (info["origin"], tuple(info["segs"][1:]), info["q_suffix"]) in merged_post_locales:
+            info["segs"] = ["{locale}", *info["segs"][1:]]
+
+    # Provenance lookup: link each URL to a parent listing if one observed it, else trie fanout.
+    parent_of = {}
+    for listing, links in sorted(listings.items()):
+        for url in links:
+            parent_of.setdefault(url, listing)
+
+    groups = {}
+    family_meta = {}
+    for url, info in parsed.items():
+        path = "/" + "/".join(info["segs"]) + (info["trailing"] if info["segs"] else "")
+        key = info["origin"] + path + info["q_suffix"]
+        provenance = parent_of.get(url)
+        if provenance is None and "{slug}" in info["segs"]:
+            provenance = "trie_fanout"
+        groups[url] = (key, provenance)
+        meta = family_meta.setdefault(key, {
+            "url_count": 0, "locales": set(), "depth": len(info["segs"]),
+            "query_keys": list(info["keys"]), "sample_examples": [],
+        })
+        meta["url_count"] += 1
+        if info["locale"]:
+            meta["locales"].add(info["locale"])
+        if len(meta["sample_examples"]) < 3:
+            meta["sample_examples"].append(url)
+    for meta in family_meta.values():
+        meta["locales"] = sorted(meta["locales"])
+    return groups, family_meta
+
+
 def select_samples(source_id, groups, recognized, family_limit, samples_per_family):
     """Choose families with exploration slots, then schedule them round-robin."""
     def rank(url):
@@ -394,4 +640,86 @@ def select_samples(source_id, groups, recognized, family_limit, samples_per_fami
         for index in range(min(samples_per_family, max((len(members[key]) for key in selected), default=0)))
         for key in selected
         if index < len(members[key])
+    ]
+
+
+def select_adaptive_samples(
+    source_id, groups, family_meta, recognized, nav_urls, api_urls, family_limit, samples_per_family,
+    *, contrastive_top_k: int = 3, contrastive_samples: int = 5,
+):
+    """Rank families by structural signal & cardinality, reserve exploration, schedule round-robin."""
+    def url_rank(url):
+        return hashlib.sha256((source_id + url).encode()).digest(), url
+
+    members = defaultdict(list)
+    for url, (family, _) in groups.items():
+        members[family].append(url)
+    for urls in members.values():
+        urls.sort(key=url_rank)
+
+    nav_set = set(nav_urls)
+    api_set = set(api_urls)
+
+    def family_score(key):
+        urls = members[key]
+        meta = family_meta.get(key, {})
+        has_api = any(u in api_set for u in urls)
+        has_topic = any(u in recognized for u in urls)
+        has_nav = any(u in nav_set for u in urls)
+        cardinality = math.log1p(meta.get("url_count", len(urls)))
+        # Higher priority tuple -> sorted ascending via negative scores.
+        return (
+            -int(has_api),
+            -int(has_topic),
+            -int(has_nav),
+            -round(cardinality, 4),
+            url_rank(urls[0]),
+            key,
+        )
+
+    known = sorted(
+        (k for k in members if any(u in recognized or u in api_set or u in nav_set for u in members[k])),
+        key=family_score,
+    )
+    other = sorted(
+        (k for k in members if k not in set(known)),
+        key=lambda k: (-round(math.log1p(family_meta.get(k, {}).get("url_count", len(members[k]))), 4), url_rank(members[k][0]), k),
+    )
+    reserve = max(2, family_limit // 4) if family_limit >= 4 else family_limit // 4
+    selected_known = known[: max(0, family_limit - reserve)]
+    selected_other = other[:reserve]
+    remaining = family_limit - len(selected_known) - len(selected_other)
+    if remaining and len(selected_known) < len(known):
+        selected_known.extend(known[len(selected_known): len(selected_known) + remaining])
+    remaining = family_limit - len(selected_known) - len(selected_other)
+    if remaining:
+        selected_other.extend(other[len(selected_other): len(selected_other) + remaining])
+    selected = selected_known + selected_other
+
+    # Contrastive sampling: allocate up to 5 samples on the top 2-3 high-priority families
+    # when configured depth allows (>= 3), and keep exploration/secondary families compact.
+    per_family_cap: dict[str, int] = {}
+    if samples_per_family >= 3:
+        top_contrastive = {
+            k for k in selected_known if len(members[k]) >= 2
+        }
+        top_contrastive_list = [k for k in selected_known if k in top_contrastive][:contrastive_top_k]
+        top_set = set(top_contrastive_list)
+        high_cap = max(samples_per_family, contrastive_samples)
+        low_cap = min(samples_per_family, 2)
+        for key in selected:
+            per_family_cap[key] = high_cap if key in top_set else low_cap
+    else:
+        for key in selected:
+            per_family_cap[key] = samples_per_family
+
+    max_rounds = max(
+        (min(per_family_cap[key], len(members[key])) for key in selected),
+        default=0,
+    )
+    return [
+        {"url": members[key][index], "family_key": key}
+        for index in range(max_rounds)
+        for key in selected
+        if index < min(per_family_cap[key], len(members[key]))
     ]

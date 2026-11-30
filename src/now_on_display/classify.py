@@ -4,54 +4,27 @@ from collections import defaultdict
 from datetime import date
 from email.message import Message
 
-from html5lib import HTMLParser, getTreeBuilder
-from scrapy import Selector
+from parsel import Selector
 
 from .adapters import (
-    EXCLUDED,
-    NAVIGATION,
-    NON_CONTENT,
     Findings,
     html_documents,
     html_links,
     iiif_documents,
     is_omeka,
     json_value,
+    parse_feed,
     parse_html,
     parse_iiif,
+    parse_json_api,
     parse_omeka,
     parse_schema,
 )
+from .html_parse import parse_html_selector as _html_selector
 from .models import Claim, Classification
 
-CLASSIFIER_VERSION = "1.3.0"
-ADAPTER_VERSION = "4"
-
-_MAIN_LANDMARKS = '//main[not(@role) or @role="main"] | //*[@role="main" and not(self::main)]'
-
-
-def _html_selector(text: str, mime: str) -> Selector:
-    html = Selector(text=text, type="html")
-    if mime != "text/html":
-        return html
-    landmarks = [node for node in html.xpath(_MAIN_LANDMARKS) if not node.xpath(NON_CONTENT)]
-    if len(landmarks) != 1 or not landmarks[0].xpath(NAVIGATION):
-        return html
-    # A malformed end tag can leave a main landmark under nav in libxml's
-    # recovery tree. Require the HTML5 tree to put that same landmark outside
-    # chrome; it is not permission to inspect the contents of navigation.
-    repaired = Selector(
-        root=HTMLParser(tree=getTreeBuilder("lxml"), namespaceHTMLElements=False).parse(text, scripting=True).getroot(),
-        type="html",
-    )
-    visible = [node for node in repaired.xpath(_MAIN_LANDMARKS) if not node.xpath(EXCLUDED)]
-    if len(visible) == 1:
-        old, new = landmarks[0], visible[0]
-        title = "normalize-space(string((.//h1)[1]))"
-        if (old.root.tag == new.root.tag and all(old.attrib.get(attr) == new.attrib.get(attr) for attr in ("id", "role"))
-                and old.xpath(title).get() == new.xpath(title).get()):
-            return repaired
-    return html
+CLASSIFIER_VERSION = "1.4.0"
+ADAPTER_VERSION = "5"
 
 
 def _overlap(left: Claim, right: Claim) -> bool:
@@ -87,7 +60,7 @@ def _preserve_conflicts(claims: list[Claim]) -> list[Claim]:
             if key in conflicted else claim for key, claim in unique.items()]
 
 
-def classify(url: str, body: bytes, content_type: str) -> Classification:
+def classify(url: str, body: bytes, content_type: str, *, selector: Selector | None = None) -> Classification:
     findings = Findings(url)
     message = Message()
     message["Content-Type"] = content_type or "application/octet-stream"
@@ -96,17 +69,27 @@ def classify(url: str, body: bytes, content_type: str) -> Classification:
     discovered_omeka = False
     adapters: set[str] = set()
     documents = []
-    if mime.endswith("/json") or mime.endswith("+json"):
-        value = json_value(body)
-        if value is not None:
-            documents.append((value, ""))
+    is_direct_json = mime.endswith("/json") or mime.endswith("+json")
+    if mime in {"application/rss+xml", "application/atom+xml", "application/feed+json", "application/xml", "text/xml", "application/rdf+xml"}:
+        if feed_adapter := parse_feed(findings, body, mime):
+            adapters.add(feed_adapter)
+    if is_direct_json and not adapters:
+        if feed_adapter := parse_feed(findings, body, mime):
+            adapters.add(feed_adapter)
+        else:
+            value = json_value(body)
+            if value is not None:
+                documents.append((value, ""))
     elif mime in {"text/html", "application/xhtml+xml"}:
-        encoding = message.get_content_charset() or "utf-8-sig"
-        try:
-            text = body.decode(encoding, errors="replace")
-        except LookupError:
-            text = body.decode("utf-8-sig", errors="replace")
-        html = _html_selector(text.replace("\x00", "\ufffd"), mime)
+        if selector is not None:
+            html = selector
+        else:
+            encoding = message.get_content_charset() or "utf-8-sig"
+            try:
+                text = body.decode(encoding, errors="replace")
+            except LookupError:
+                text = body.decode("utf-8-sig", errors="replace")
+            html = _html_selector(text.replace("\x00", "\ufffd"), mime)
         discovered_omeka, objects, exhibitions = html_links(findings, html)
         documents.extend(html_documents(html))
         if discovered_omeka:
@@ -115,14 +98,17 @@ def classify(url: str, body: bytes, content_type: str) -> Classification:
         iiif = list(iiif_documents(value, path))
         omeka = discovered_omeka or is_omeka(value)
         if iiif:
-            adapters.add("iiif-3")
             for record, record_path in iiif:
-                parse_iiif(findings, record, record_path)
+                ver = parse_iiif(findings, record, record_path)
+                adapters.add(f"iiif-{ver}")
         if omeka:
             adapters.add("omeka-s")
             parse_omeka(findings, value, path)
         if not iiif:
             parse_schema(findings, value, path)
+        if is_direct_json and not iiif and not omeka and not findings.page_types:
+            if parse_json_api(findings, value, path):
+                adapters.add("json-api")
     if html is not None:
         parse_html(findings, html, objects, exhibitions, documents)
     page_types = findings.page_types

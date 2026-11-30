@@ -11,13 +11,16 @@ from datetime import date, datetime
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
-from scrapy import Selector
+from defusedxml.ElementTree import fromstring as xml_fromstring
+from parsel import Selector
 
 from .models import AssertionType, Claim, Evidence, EvidenceField, PageType, SubjectType
 from .urls import origin
 
 OMEKA_CONTEXT = re.compile(r"^https?://(?:www\.)?omeka\.org/s/vocabs/o(?:[/#]|$)")
+IIIF_V2_CONTEXT = {"http://iiif.io/api/presentation/2/context.json", "https://iiif.io/api/presentation/2/context.json"}
 IIIF_CONTEXT = {"http://iiif.io/api/presentation/3/context.json", "https://iiif.io/api/presentation/3/context.json"}
+IIIF_ALL_CONTEXTS = IIIF_CONTEXT | IIIF_V2_CONTEXT
 SCHEMA = re.compile(r"^(?:https?://schema\.org[/#]|schema:)")
 OMEKA_API = re.compile(r"(?:^|/)api/(?:items|item_sets)(?:/|$)", re.I)
 CANDIDATE = re.compile(r"\b(?:collections?|artworks?|objects?|exhibitions?|exhibits?|visit|iiif|omeka|api|sitemap)\b", re.I)
@@ -294,14 +297,28 @@ def is_omeka(value: Any) -> bool:
 
 def iiif_documents(value: Any, path: str):
     for record, subpath in unpack(value, path):
-        if any(isinstance(context, str) and context in IIIF_CONTEXT for context, _ in values(record.get("@context"), "")):
-            if record.get("type") in ("Collection", "Manifest"):
-                yield record, subpath
+        ctxs = [c for c, _ in values(record.get("@context"), "") if isinstance(c, str)]
+        if any(c in IIIF_CONTEXT for c in ctxs) and record.get("type") in ("Collection", "Manifest"):
+            yield record, subpath
+        elif any(c in IIIF_V2_CONTEXT for c in ctxs) and record.get("@type") in ("sc:Collection", "sc:Manifest"):
+            yield record, subpath
 
 
 def language_value(value: Any, path: str) -> Citation | None:
+    if isinstance(value, str):
+        return citation(value, path)
+    if isinstance(value, list):
+        for idx, entry in enumerate(value):
+            if isinstance(entry, dict) and isinstance(entry.get("@value"), str):
+                if q := citation(entry["@value"], pointer(pointer(path, idx), "@value")):
+                    return q
+            elif q := citation(entry, pointer(path, idx)):
+                return q
+        return None
     if not isinstance(value, dict):
         return None
+    if "@value" in value and isinstance(value["@value"], str):
+        return citation(value["@value"], pointer(path, "@value"))
     for key in sorted(value, key=lambda item: (item not in ("en", "none"), item != "en", item)):
         for text, subpath in values(value[key], pointer(path, key)):
             quote = citation(text, subpath)
@@ -310,18 +327,25 @@ def language_value(value: Any, path: str) -> Citation | None:
     return None
 
 
-def parse_iiif(findings: Findings, record: dict, path: str) -> None:
+def parse_iiif(findings: Findings, record: dict, path: str) -> int:
+    """Parse IIIF Presentation 2 or 3 records; return major version (2 or 3)."""
+    rtype = record.get("type") or record.get("@type") or ""
+    version = 2 if rtype.startswith("sc:") else 3
     label = language_value(record.get("label"), pointer(path, "label"))
-    if record["type"] == "Collection":
+    if rtype in ("Collection", "sc:Collection"):
         findings.page_types.add("collection_index")
-        for item, subpath in prop_values(record, path, ("items",)):
-            if isinstance(item, dict) and item.get("type") in ("Collection", "Manifest"):
-                item_label = language_value(item.get("label"), pointer(subpath, "label"))
-                if item.get("type") == "Manifest" and item_label:
-                    findings.cite("identified_artworks", item_label, clean(item_label.text))
-                link = prop(item, subpath, "id")
-                if link:
-                    findings.link(link)
+        for key in ("items", "manifests", "collections"):
+            for item, subpath in prop_values(record, path, (key,)):
+                if not isinstance(item, dict):
+                    continue
+                itype = item.get("type") or item.get("@type") or ""
+                if itype in ("Collection", "Manifest", "sc:Collection", "sc:Manifest"):
+                    item_label = language_value(item.get("label"), pointer(subpath, "label"))
+                    if itype in ("Manifest", "sc:Manifest") and item_label:
+                        findings.cite("identified_artworks", item_label, clean(item_label.text))
+                    link = prop(item, subpath, "id", "@id")
+                    if link:
+                        findings.link(link)
     else:
         findings.page_types.add("object_detail")
         if label:
@@ -336,10 +360,149 @@ def parse_iiif(findings: Findings, record: dict, path: str) -> None:
                     findings.cite("stable_object_identifiers", value, subject)
     for resource, subpath in prop_values(record, path, ("seeAlso",)):
         if isinstance(resource, dict):
-            link = prop(resource, subpath, "id")
+            link = prop(resource, subpath, "id", "@id")
             mime = prop(resource, subpath, "format")
             if link and (not mime or "json" in mime.text.lower() or "xml" in mime.text.lower()):
                 findings.link(link)
+    return version
+
+
+def parse_feed(findings: Findings, body: bytes, mime: str) -> str | None:
+    """Parse RSS 2.0, Atom, or JSON Feed as a structured discovery index without fabricating claims."""
+    if mime == "application/feed+json" or mime.endswith(("/json", "+json")):
+        doc = json_value(body)
+        if not isinstance(doc, dict) or not str(doc.get("version", "")).startswith("https://jsonfeed.org/"):
+            return None
+        items = doc.get("items")
+        if not isinstance(items, list):
+            return None
+        titles = []
+        for idx, item in enumerate(items[:100]):
+            if not isinstance(item, dict):
+                continue
+            item_path = pointer("/items", idx)
+            if link := prop(item, item_path, "url", "external_url"):
+                findings.link(link)
+            if title := prop(item, item_path, "title"):
+                titles.append(title.text)
+            if dt := prop(item, item_path, "date_published", "date_modified"):
+                if text_date(dt) or ISO_DATE.match(dt.text):
+                    findings.cite("exhibition_dates", dt)
+        joined = " ".join(titles).lower()
+        if any(tok in joined for tok in ("exhibition", "show", "ausstellung", "exposition", "mostra")):
+            findings.page_types.add("exhibition_index")
+        elif any(tok in joined for tok in ("collection", "artwork", "object", "work")):
+            findings.page_types.add("collection_index")
+        else:
+            findings.page_types.add("other")
+        return "json-feed"
+
+    if mime not in {"application/rss+xml", "application/atom+xml", "application/xml", "text/xml", "application/rdf+xml"}:
+        return None
+    try:
+        root = xml_fromstring(body, forbid_dtd=True)
+    except Exception:
+        return None
+    root_name = root.tag.rsplit("}", 1)[-1].lower()
+    if root_name not in {"rss", "feed"}:
+        return None
+    titles = []
+    if root_name == "rss":
+        entries = root.findall("./channel/item")
+        for idx, entry in enumerate(entries[:100]):
+            link_el = entry.find("link")
+            if link_el is not None and link_el.text and link_el.text.strip():
+                findings.link(Citation(link_el.text.strip(), f"/rss/channel/item[{idx + 1}]/link"))
+            title_el = entry.find("title")
+            if title_el is not None and title_el.text and title_el.text.strip():
+                titles.append(clean(title_el.text))
+            pub_el = entry.find("pubDate")
+            if pub_el is not None and pub_el.text and pub_el.text.strip():
+                c = Citation(clean(pub_el.text), f"/rss/channel/item[{idx + 1}]/pubDate")
+                if text_date(c):
+                    findings.cite("exhibition_dates", c)
+    else:
+        entries = [el for el in root if el.tag.rsplit("}", 1)[-1].lower() == "entry"]
+        for idx, entry in enumerate(entries[:100]):
+            for child in entry:
+                cname = child.tag.rsplit("}", 1)[-1].lower()
+                if cname == "link":
+                    rel = (child.attrib.get("rel") or "alternate").lower()
+                    href = (child.attrib.get("href") or "").strip()
+                    if rel in {"alternate", ""} and href:
+                        findings.link(Citation(href, f"/feed/entry[{idx + 1}]/link"))
+                elif cname == "title" and child.text and child.text.strip():
+                    titles.append(clean(child.text))
+                elif cname in {"published", "updated"} and child.text and child.text.strip():
+                    c = Citation(clean(child.text), f"/feed/entry[{idx + 1}]/{cname}")
+                    if text_date(c) or ISO_DATE.match(c.text):
+                        findings.cite("exhibition_dates", c)
+    joined = " ".join(titles).lower()
+    if any(tok in joined for tok in ("exhibition", "show", "ausstellung", "exposition", "mostra")):
+        findings.page_types.add("exhibition_index")
+    elif any(tok in joined for tok in ("collection", "artwork", "object", "work")):
+        findings.page_types.add("collection_index")
+    else:
+        findings.page_types.add("other")
+    return "feed"
+
+
+def parse_json_api(findings: Findings, value: Any, path: str) -> bool:
+    """Profile generic JSON API indexes/collections (e.g. WP-JSON, REST pagination) structurally."""
+    matched = False
+    # WordPress REST API index: namespaces + routes.
+    if isinstance(value, dict) and isinstance(value.get("namespaces"), list) and isinstance(value.get("routes"), dict):
+        matched = True
+        for route in sorted(value["routes"])[:100]:
+            if not isinstance(route, str) or "{" in route or "(?P<" in route:
+                continue
+            low = route.lower()
+            if any(tok in low for tok in ("exhibition", "collection", "artwork", "object", "work", "posts", "pages")):
+                base = origin(findings.url)
+                ep = base + ("/wp-json" + route if not route.startswith("/wp-json") else route)
+                findings.link(Citation(ep, pointer(pointer(path, "routes"), route)))
+        findings.page_types.add("collection_index")
+        return True
+
+    # Generic JSON object/array pagination or record collection.
+    records_list = None
+    records_path = path
+    if isinstance(value, list) and len(value) >= 1 and all(isinstance(x, dict) for x in value[:5]):
+        records_list = value
+    elif isinstance(value, dict):
+        for key in ("next", "next_page", "nextPage"):
+            if isinstance(value.get(key), str) and value[key].strip():
+                findings.link(Citation(value[key].strip(), pointer(path, key)))
+                matched = True
+        for key in ("items", "results", "records", "data", "objects", "artworks", "exhibitions"):
+            if isinstance(value.get(key), list) and value[key] and all(isinstance(x, dict) for x in value[key][:5]):
+                records_list = value[key]
+                records_path = pointer(path, key)
+                matched = True
+                break
+    if records_list is not None:
+        matched = True
+        saw_exhibition = False
+        saw_object = False
+        for idx, item in enumerate(records_list[:50]):
+            item_path = pointer(records_path, idx)
+            if link := prop(item, item_path, "url", "link", "href", "permalink", "@id"):
+                findings.link(link)
+            if title := prop(item, item_path, "title", "name"):
+                low = title.text.lower()
+                if "exhibition" in low:
+                    saw_exhibition = True
+                else:
+                    saw_object = True
+            if ident := prop(item, item_path, "accession_number", "accessionNumber", "object_number", "objectNumber"):
+                findings.cite("stable_object_identifiers", ident)
+        if saw_exhibition and not saw_object:
+            findings.page_types.add("exhibition_index")
+        elif saw_object or findings.links:
+            findings.page_types.add("collection_index")
+        else:
+            findings.page_types.add("other")
+    return matched
 
 
 def json_value(value: str | bytes):

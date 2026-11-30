@@ -1,6 +1,6 @@
 """Markdown view of the same persisted facts as the JSON report."""
 
-from .evaluation import POLICIES, SPLITS, STAGES
+from .evaluation import ALL_POLICIES, SPLITS, STAGES
 
 
 def _cell(text):
@@ -44,11 +44,21 @@ def markdown(report):
         lines.extend(["## Matched arms", ""])
         for split in SPLITS:
             lines.extend([f"### {split.title()}", ""])
-            arms = [(policy, report["arms"][policy]["by_split"][split]) for policy in POLICIES if policy in report["arms"]]
+            arm_order = [p for p in ALL_POLICIES if p in report["arms"]] + [
+                p for p in report["arms"] if p not in ALL_POLICIES
+            ]
+            arms = [(policy, report["arms"][policy]["by_split"][split]) for policy in arm_order]
             metrics = (
                 ("Reviewed useful pages", lambda row: row["reviewed_useful_pages"]),
                 *((f"Reached {stage}", lambda row, stage=stage: row["stages_reached"][stage]) for stage in STAGES),
                 *((f"First missed at {stage}", lambda row, stage=stage: row["first_missed_stages"][stage]) for stage in STAGES),
+                ("Useful pages discovered rate", lambda row: row.get("useful_pages_discovered_rate")),
+                ("Useful pages fetched rate", lambda row: row.get("useful_pages_fetched_rate")),
+                ("Discovered API/feed endpoints", lambda row: (row.get("recon_summary") or {}).get("discovered_endpoints_total")),
+                ("Inverted on-view facets found", lambda row: (row.get("recon_summary") or {}).get("inverted_facets_found")),
+                ("Wrapper-inducible HTML families", lambda row: (row.get("recon_summary") or {}).get("wrapper_inducible_families")),
+                ("Sources with embedded JSON", lambda row: (row.get("recon_summary") or {}).get("sources_with_embedded_json")),
+                ("Sources with access/render barriers", lambda row: sum(((row.get("recon_summary") or {}).get("sources_with_barriers") or {}).values())),
                 ("Archive misses", lambda row: row["archive_misses"]),
                 ("Access/budget denials", lambda row: sum(row["access_or_budget_denials"].values())),
                 ("Supported positive display assertions", lambda row: row["supported_positive_assertions"]),
@@ -70,7 +80,24 @@ def markdown(report):
              run["observed_cost"]["decoded_bytes"], len(run["claims"]), len(run["acquisition_routes"]),
              len(run["unresolved"])) for policy, arm in report["arms"].items() for run in arm["strategies"]
         )))
-        lines.extend(["JSON retains page outcomes, quotes, locators, attribution, and routes. "
+        lines.extend(["### Reconnaissance & Crawl Readiness", ""])
+        lines.extend(_table(
+            ("Arm", "Entry URL", "Canonical Entry", "Render Mode", "Endpoints", "Barriers", "Readiness"),
+            (
+                (
+                    policy,
+                    run["entry_url"],
+                    (run.get("recon_dossier") or {}).get("access_profile", {}).get("canonical_entry_url"),
+                    (run.get("recon_dossier") or {}).get("access_profile", {}).get("dominant_render_mode"),
+                    len((run.get("recon_dossier") or {}).get("discovered_endpoints", [])),
+                    ", ".join(sorted(((run.get("recon_dossier") or {}).get("access_profile", {}).get("barriers") or {}).keys())) or "none",
+                    (run.get("recon_dossier") or {}).get("readiness_summary"),
+                )
+                for policy, arm in report["arms"].items()
+                for run in arm["strategies"]
+            ),
+        ))
+        lines.extend(["JSON retains page outcomes, quotes, locators, attribution, routes, and recon dossiers. "
                       "Requests and bytes are replay measurements, not network timings or provider costs.", ""])
     priority = report["priority"].replace("_", " ")
     lines.extend([f"Next priority: {priority}.", "", f"Decision rule: {decision['rule']}", ""])

@@ -1,6 +1,7 @@
 """Replay discovery cases exercise archive reads, not a synthetic network route."""
 
 import gzip
+import json
 from collections import Counter
 from datetime import datetime, timedelta
 from email.utils import format_datetime
@@ -10,7 +11,7 @@ import pytest
 from now_on_display import crawl
 from now_on_display.archive import START, Archive
 from now_on_display.config import Config
-from now_on_display.discovery import family_key, group_pages, select_samples
+from now_on_display.discovery import cluster_families, family_key, group_pages, select_samples
 from now_on_display.store import Store
 
 from replay_fixture import CAPTURED, Corpus, item_page, site_map
@@ -417,3 +418,339 @@ def test_redirect_aliases_in_listing_cycle_are_only_walked_once(tmp_path, monkey
     assert result["status"] == "completed"
     assert result["pages"][a]["final_url"] == final_a
     assert result["pages"][b]["final_url"] == final_b
+
+
+def test_canonical_http_and_www_redirects_enforce_target_robots(tmp_path):
+    corpus = Corpus(tmp_path / "canonical-redirect")
+    entry_origin = "http://museum.example"
+    entry = entry_origin + "/"
+    https_www = "https://www.museum.example/"
+    target = "https://www.museum.example/exhibitions/current"
+    disallowed = "https://www.museum.example/private/secret"
+    corpus.source(entry_origin)
+    corpus.response(entry_origin + "/robots.txt", 404)
+    corpus.response(entry, 301, headers={"location": https_www})
+    corpus.response(
+        "https://www.museum.example/robots.txt", 200,
+        "User-agent: *\nDisallow: /private/\n", content_type="text/plain",
+    )
+    corpus.response(
+        https_www, 200,
+        f'<html><body><nav><a href="{target}">Exhibitions</a><a href="{disallowed}">Exhibitions Private</a></nav></body></html>',
+    )
+    corpus.response(target, 200, "<main><h1>Current Exhibitions</h1></main>")
+    corpus.freeze()
+
+    with Store(tmp_path / "state") as store:
+        result, = _run(store, RecordingArchive(corpus), "link-first")
+    assert result["status"] == "completed"
+    assert result["recon_dossier"]["access_profile"]["canonical_entry_url"] == https_www
+    assert result["pages"][target]["fetched"]
+    assert result["pages"][disallowed]["reason"] == "robots_disallowed"
+
+
+def test_cross_domain_entry_redirect_records_candidate_and_respects_opt_in(tmp_path):
+    corpus = Corpus(tmp_path / "cross-domain")
+    old_origin = "https://oldgallery.example"
+    old_entry = old_origin + "/"
+    new_entry = "https://newgallery.example/"
+    corpus.source(old_origin)
+    corpus.response(old_entry + "robots.txt", 404)
+    corpus.response(old_entry, 301, headers={"location": new_entry})
+    corpus.response(new_entry + "robots.txt", 404)
+    corpus.response(new_entry, 200, "<main><h1>Welcome</h1></main>")
+    corpus.freeze()
+
+    with Store(tmp_path / "default") as store:
+        denied, = _run(store, RecordingArchive(corpus), "link-first")
+    assert denied["status"] == "blocked"
+    assert denied["stop_reason"] == "redirect_origin_denied"
+    assert denied["recon_dossier"]["access_profile"]["canonical_redirect_candidate"] == {
+        "from": old_entry, "to": new_entry, "status": 301,
+    }
+
+    with Store(tmp_path / "optin") as store:
+        followed, = _run(
+            store, RecordingArchive(corpus), "link-first",
+            _config(allow_entry_permanent_redirect=True),
+        )
+    assert followed["status"] == "completed"
+    assert followed["recon_dossier"]["access_profile"]["canonical_entry_url"] == new_entry
+    assert followed["pages"][new_entry]["fetched"]
+
+
+def test_trie_cluster_families_handles_sitemap_slugs_hex_ids_and_locales():
+    candidates = [
+        "https://museum.example/en/visit",
+        "https://museum.example/en/about",
+        "https://museum.example/en/exhibitions",
+        "https://museum.example/en/exhibitions/light-2026",
+        "https://museum.example/en/exhibitions/shadow-2026",
+        "https://museum.example/en/exhibitions/color-2026",
+        "https://museum.example/fr/exhibitions/lumiere-2026",
+        "https://museum.example/en/collection/Cabinet--412dec5b7f084fa005ae8ba5d4fab593",
+        "https://museum.example/en/collection/Vase--9911aabbccddeeff0011223344556677",
+    ]
+    nav_urls = {
+        "https://museum.example/en/visit",
+        "https://museum.example/en/about",
+        "https://museum.example/en/exhibitions",
+    }
+    groups, meta = cluster_families(candidates, {}, nav_urls=nav_urls)
+    assert groups["https://museum.example/en/visit"][0] == "https://museum.example/en/visit"
+    assert groups["https://museum.example/en/about"][0] == "https://museum.example/en/about"
+    assert groups["https://museum.example/en/exhibitions/light-2026"][0] == "https://museum.example/{locale}/exhibitions/{slug}"
+    assert groups["https://museum.example/fr/exhibitions/lumiere-2026"][0] == "https://museum.example/{locale}/exhibitions/{slug}"
+    assert meta["https://museum.example/{locale}/exhibitions/{slug}"]["locales"] == ["en", "fr"]
+    assert meta["https://museum.example/{locale}/exhibitions/{slug}"]["url_count"] == 4
+    assert (
+        groups["https://museum.example/en/collection/Cabinet--412dec5b7f084fa005ae8ba5d4fab593"][0]
+        == groups["https://museum.example/en/collection/Vase--9911aabbccddeeff0011223344556677"][0]
+        == "https://museum.example/en/collection/{slug}--{hex_id}"
+    )
+
+
+def test_adaptive_recon_prioritizes_sitemaps_truncates_oversized_and_verifies_endpoints(tmp_path):
+    corpus = Corpus(tmp_path / "adaptive")
+    host = "https://museum.example"
+    exh_1, exh_2, exh_3 = (f"{host}/ausstellungen/show-{i}" for i in range(3))
+    blog_1 = f"{host}/news/post-1"
+    wp_json = f"{host}/wp-json/"
+    en_alt = f"{host}/en/"
+    corpus.source(host)
+    corpus.response(
+        host + "/robots.txt", 200,
+        f"Sitemap: {host}/sitemap-index.xml\n", content_type="text/plain",
+    )
+    corpus.response(
+        host + "/sitemap-index.xml", 200,
+        _index(host + "/post-sitemap.xml", host + "/exhibition-sitemap.xml"),
+        content_type="application/xml",
+    )
+    corpus.response(host + "/post-sitemap.xml", 200, site_map(blog_1), content_type="application/xml")
+    # Oversized exhibition sitemap: padding after valid entries must still recover exh_1..exh_3 when truncated.
+    oversized_xml = (
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        + "".join(f"<url><loc>{u}</loc></url>" for u in (exh_1, exh_2, exh_3))
+        + "<!-- " + ("x" * 1500) + " --></urlset>"
+    )
+    corpus.response(host + "/exhibition-sitemap.xml", 200, oversized_xml, content_type="application/xml")
+    corpus.response(
+        host + "/", 200,
+        f'<link rel="https://api.w.org/" href="{wp_json}">'
+        f'<link rel="alternate" hreflang="en" href="{en_alt}">'
+        '<nav><a href="/de/sammlung">Sammlung</a></nav>',
+        headers={"link": f'<{wp_json}>; rel="https://api.w.org/"'},
+    )
+    corpus.response(en_alt, 200, "<main><h1>Exhibitions</h1></main>")
+    corpus.response(host + "/de/sammlung", 200, "<main><h1>Sammlung</h1></main>")
+    for u in (exh_1, exh_2, exh_3):
+        corpus.response(u, 200, "<main><h1>Ausstellung</h1></main>")
+    corpus.response(
+        wp_json, 200,
+        json.dumps({"namespaces": ["wp/v2"], "routes": {"/wp/v2/exhibitions": {}}}),
+        content_type="application/json",
+    )
+    corpus.freeze()
+
+    archive = RecordingArchive(corpus)
+    with Store(tmp_path / "state") as store:
+        result, = _run(
+            store, archive, "adaptive-recon",
+            _config(sitemap_limit=2, source_request_limit=16, sample_reserve=6, response_byte_limit=700),
+        )
+    # Must prioritize exhibition-sitemap.xml before post-sitemap.xml when sitemap_limit=2 (index + 1 child).
+    assert host + "/exhibition-sitemap.xml" in archive.requests
+    assert host + "/post-sitemap.xml" not in archive.requests
+    assert any(s["reason"] == "sitemap_truncated" for s in result["skips"])
+    # Discovery-fetched homepage and /en/ must be classified, not discarded.
+    assert result["pages"][host + "/"]["classification"] is not None
+    # Passively discovered wp-json endpoint must be verified and surfaced in recon_dossier.
+    assert result["pages"][wp_json]["fetched"]
+    assert result["recon_dossier"]["readiness_summary"] == "direct_api_available"
+    assert any(
+        ep["url"] == wp_json and ep["verified"]
+        for ep in result["recon_dossier"]["discovered_endpoints"]
+    )
+
+
+def test_adaptive_recon_emits_template_alignment_and_reject_editorial_readiness(tmp_path):
+    # 1. Templated catalog site -> wrapper_inducible_html + boilerplate subtraction.
+    corpus = Corpus(tmp_path / "templated")
+    host = "https://catalog.example"
+    corpus.source(host)
+    corpus.response(host + "/robots.txt", 404)
+    corpus.response(host + "/", 200, "<main><h1>Welcome</h1></main>")
+    objs = [f"{host}/object/{i}" for i in range(1, 4)]
+    corpus.response(host + "/sitemap.xml", 200, site_map(*objs), content_type="application/xml")
+    for idx, url in enumerate(objs, 1):
+        corpus.response(
+            url, 200,
+            f"<html><body><nav><a href='/'>Home</a></nav>"
+            f"<main><article><h1>Work {idx}</h1>"
+            f"<dl><dt>Inventory</dt><dd>INV-{idx}</dd><dt>Room</dt><dd>Hall {idx}</dd></dl>"
+            f"</article></main><footer>99 Museum Plaza</footer></body></html>",
+        )
+    corpus.freeze()
+    with Store(tmp_path / "templated-state") as store:
+        res, = _run(store, RecordingArchive(corpus), "adaptive-recon")
+    dossier = res["recon_dossier"]
+    assert dossier["readiness_summary"] == "wrapper_inducible_html"
+    assert dossier["dom_clusters"]
+    aligned = next(
+        s["template_alignment"] for s in dossier["surface_map"] if s.get("template_alignment")
+    )
+    assert aligned["template_regularity"] == "templated_slots"
+    assert not any("99 Museum Plaza" in sample for slot in aligned["variable_slots"] for sample in slot["samples"])
+
+    # 2. Inverted facet site -> inverted_facet_available.
+    inv_corpus = Corpus(tmp_path / "inverted")
+    inv_host = "https://facet.example"
+    inv_corpus.source(inv_host)
+    inv_corpus.response(inv_host + "/robots.txt", 404)
+    inv_corpus.response(inv_host + "/sitemap.xml", 404)
+    inv_corpus.response(
+        inv_host + "/", 200,
+        "<main><h1>Collection</h1><form action='/search' method='get'><input name='on_view' value='1'></form></main>",
+    )
+    inv_corpus.freeze()
+    with Store(tmp_path / "inv-state") as store:
+        inv_res, = _run(store, RecordingArchive(inv_corpus), "adaptive-recon")
+    assert inv_res["recon_dossier"]["readiness_summary"] == "inverted_facet_available"
+    assert any(r["kind"] == "inverted_facet" for r in inv_res["acquisition_routes"])
+
+    # 3. Pure editorial essay site -> reject_editorial_only.
+    ed_corpus = Corpus(tmp_path / "editorial")
+    ed_host = "https://journal.example"
+    ed_corpus.source(ed_host)
+    ed_corpus.response(ed_host + "/robots.txt", 404)
+    ed_corpus.response(ed_host + "/sitemap.xml", 404)
+    essay_p = " ".join(["reflection"] * 60)
+    ed_corpus.response(
+        ed_host + "/", 200,
+        f"<html><body><main><article><h1>Quarterly Journal</h1><p>{essay_p}</p><p>{essay_p}</p></article></main></body></html>",
+    )
+    ed_corpus.freeze()
+    with Store(tmp_path / "ed-state") as store:
+        ed_res, = _run(store, RecordingArchive(ed_corpus), "adaptive-recon")
+    assert ed_res["recon_dossier"]["readiness_summary"] == "reject_editorial_only"
+
+    # 4. Prose-heavy commercial gallery -> NOT reject_editorial_only; routes to needs_llm_template_probe.
+    gal_corpus = Corpus(tmp_path / "gallery-prose")
+    gal_host = "https://lisson.example"
+    gal_corpus.source(gal_host)
+    gal_corpus.sources[0]["institutions"][0]["kind"] = "gallery"
+    gal_corpus.response(gal_host + "/robots.txt", 404)
+    gal_corpus.response(gal_host + "/sitemap.xml", 404)
+    gal_p = " ".join(["sculpture", "light", "installation"] * 22)
+    gal_corpus.response(
+        gal_host + "/", 200,
+        f"<html><body><main><article><h1>New Works</h1><p>{gal_p}</p><p>{gal_p}</p></article></main></body></html>",
+    )
+    gal_corpus.freeze()
+    with Store(tmp_path / "gal-state") as store:
+        gal_res, = _run(store, RecordingArchive(gal_corpus), "adaptive-recon")
+    assert gal_res["recon_dossier"]["readiness_summary"] == "needs_llm_template_probe"
+
+    # 5. Museum exhibition URL with long prose is also never silenced as reject_editorial_only.
+    exh_corpus = Corpus(tmp_path / "exhibition-prose")
+    exh_host = "https://exhprose.example"
+    exh_corpus.source(exh_host)
+    exh_corpus.response(exh_host + "/robots.txt", 404)
+    exh_corpus.response(exh_host + "/sitemap.xml", 404)
+    exh_corpus.response(exh_host + "/", 200, "<nav><a href='/exhibitions/spring'>Spring Show</a></nav>")
+    exh_corpus.response(
+        exh_host + "/exhibitions/spring", 200,
+        f"<html><body><main><article><h1>Spring Show</h1><p>{gal_p}</p><p>{gal_p}</p></article></main></body></html>",
+    )
+    exh_corpus.freeze()
+    with Store(tmp_path / "exh-state") as store:
+        exh_res, = _run(store, RecordingArchive(exh_corpus), "adaptive-recon")
+    assert exh_res["recon_dossier"]["readiness_summary"] == "needs_llm_template_probe"
+
+
+def test_select_adaptive_samples_contrastive_and_inverted_facet_verification(tmp_path):
+    from now_on_display.discovery import select_adaptive_samples
+
+    # 1. Top 3 known families get up to 5 samples; exploration family gets <= 2.
+    groups = {}
+    family_meta = {}
+    recognized = set()
+    for fam_idx in range(1, 5):
+        fam = f"https://m.example/fam{fam_idx}/{{slug}}"
+        family_meta[fam] = {"url_count": 6, "locales": [], "depth": 2, "query_keys": [], "sample_examples": []}
+        for item_idx in range(6):
+            url = f"https://m.example/fam{fam_idx}/item-{item_idx}"
+            groups[url] = (fam, "https://m.example/")
+            if fam_idx <= 3:
+                recognized.add(url)
+    chosen = select_adaptive_samples(
+        "src-1", groups, family_meta, recognized, set(), set(),
+        family_limit=8, samples_per_family=3,
+    )
+    per_fam = {}
+    for row in chosen:
+        per_fam[row["family_key"]] = per_fam.get(row["family_key"], 0) + 1
+    assert per_fam["https://m.example/fam1/{slug}"] == 5
+    assert per_fam["https://m.example/fam2/{slug}"] == 5
+    assert per_fam["https://m.example/fam3/{slug}"] == 5
+    assert per_fam["https://m.example/fam4/{slug}"] <= 2
+
+    # 2. _verify_discovered_endpoints prioritizes inverted_facet and _variant allows >3 paginated facet queries.
+    corpus = Corpus(tmp_path / "facet-verify")
+    host = "https://facetverify.example"
+    corpus.source(host)
+    corpus.response(host + "/robots.txt", 404)
+    corpus.response(host + "/sitemap.xml", 404)
+    corpus.response(
+        host + "/", 200,
+        "<html><body><main>"
+        "<form action='/collection/search' method='get'><input name='on_view' value='1'></form>"
+        "<link rel='alternate' type='application/json' href='/wp-json/wp/v2/posts'>"
+        "</main></body></html>",
+    )
+    corpus.response(
+        host + "/collection/search?on_view=1", 200,
+        "<html><body><main><h1>Works Currently On View</h1>"
+        "<p><a href='/collection/search?on_view=1&page=2'>Next</a></p>"
+        "<p><a href='/collection/search?on_view=1&page=3'>Page 3</a></p>"
+        "<p><a href='/collection/search?on_view=1&page=4'>Page 4</a></p>"
+        "<p><a href='/collection/search?on_view=1&page=5'>Page 5</a></p>"
+        "<p><a href='/artworks?sort=a'>A</a></p>"
+        "<p><a href='/artworks?sort=b'>B</a></p>"
+        "<p><a href='/artworks?sort=c'>C</a></p>"
+        "<p><a href='/artworks?sort=d'>D</a></p>"
+        "</main></body></html>",
+    )
+    corpus.freeze()
+    with Store(tmp_path / "fv-state") as store:
+        archive = RecordingArchive(corpus)
+        res, = _run(store, archive, "adaptive-recon")
+    # inverted_facet synthesized '?on_view=1' should be fetched & verified cleanly.
+    facet_ep = next(iter(res["recon_dossier"]["access_profile"]["inverted_facets"]))
+    assert facet_ep["verified"] is True
+    assert any(r["kind"] == "inverted_facet" for r in res["acquisition_routes"])
+    assert res["pages"][host + "/collection/search?on_view=1"]["fetched"] is True
+
+    # Steady-state toggle run_template_alignment=False skips align_cluster/cluster_by_dom.
+    with Store(tmp_path / "steady-state") as store:
+        archive = RecordingArchive(corpus)
+        cfg = _config()
+        cid = store.campaign("steady", {"p": "adaptive-recon"}, "2026-11-01T00:00:00+00:00")
+        src = archive.sources[0]
+        store.ensure_source(src["source_id"], src["entry_url"])
+        rid = store.run(cid, src["source_id"], "2026-11-01T00:00:00+00:00")
+        probe = crawl._Probe(
+            store, archive, cfg, src, "adaptive-recon", rid,
+            crawl.ReplayClock(crawl.datetime.fromisoformat("2026-11-01T00:00:00+00:00")),
+            run_template_alignment=False,
+        )
+        status, reason = probe.execute()
+        steady_res = probe.result(status, reason)
+        assert steady_res["dom_clusters"] == []
+        assert all("template_alignment" not in fam for fam in steady_res["families"].values())
+        # Paginated facet queries >3 are admitted while ordinary sort variants cap at 3.
+        assert probe._variant(host + "/collection/search?on_view=1&page=4") is True
+        for q in ("sort=1", "sort=2", "sort=3"):
+            assert probe._variant(host + "/other?" + q) is True
+        assert probe._variant(host + "/other?sort=4") is False

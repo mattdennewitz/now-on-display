@@ -16,9 +16,14 @@ from .urls import canonical_url
 
 START = "2000-01-01T00:00:00+00:00"
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
-SAFE_HEADERS = {
+SINGLE_VALUE_HEADERS = frozenset({
     "location", "content-type", "content-encoding", "etag", "last-modified", "retry-after", "date",
-}
+})
+MULTI_VALUE_HEADERS = frozenset({
+    "link", "vary", "cache-control", "x-robots-tag", "content-language",
+    "server", "x-powered-by", "x-generator",
+})
+SAFE_HEADERS = SINGLE_VALUE_HEADERS | MULTI_VALUE_HEADERS
 
 
 class Record(BaseModel):

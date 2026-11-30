@@ -10,10 +10,11 @@ from pathlib import Path
 from typing import get_args
 
 import pytest
-from scrapy import Selector
+from parsel import Selector
 
 from now_on_display.classify import CLASSIFIER_VERSION, classify
 from now_on_display.models import Classification, EvidenceField
+from now_on_display.strategy import enrich
 
 CASES = json.loads(Path(__file__).with_name("evidence_cases.json").read_text(encoding="utf-8"))
 FIELDS = sorted(get_args(EvidenceField))
@@ -123,3 +124,81 @@ def test_invalid_and_unsupported_samples_are_unresolved(body, mime):
     result = classify("https://empty.example/exhibition/object/5", body, mime)
     assert result.page_type == "unknown"
     assert not result.evidence and not result.claims
+
+
+def test_iiif_v2_rss_atom_and_json_api_adapters_extract_routes_without_false_claims():
+    iiif_v2_manifest = json.dumps({
+        "@context": "http://iiif.io/api/presentation/2/context.json",
+        "@id": "https://museum.example/iiif/1/manifest.json",
+        "@type": "sc:Manifest",
+        "label": "Blue Study",
+        "metadata": [{"label": "Accession Number", "value": "ACC-42"}],
+    }).encode()
+    res_iiif = classify("https://museum.example/iiif/1/manifest.json", iiif_v2_manifest, "application/ld+json")
+    assert (res_iiif.page_type, res_iiif.method, res_iiif.adapter) == ("object_detail", "adapter", "iiif-2")
+    assert "identified_artworks" in res_iiif.evidence_fields
+    assert "stable_object_identifiers" in res_iiif.evidence_fields
+    assert res_iiif.claims == []
+
+    rss = (
+        b'<rss version="2.0"><channel><title>Museum Exhibitions</title>'
+        b'<item><title>Autumn Exhibition</title><link>https://museum.example/exhibitions/autumn</link></item>'
+        b'</channel></rss>'
+    )
+    res_rss = classify("https://museum.example/feed.xml", rss, "application/rss+xml")
+    assert (res_rss.page_type, res_rss.method, res_rss.adapter) == ("exhibition_index", "adapter", "feed")
+    assert res_rss.linked_candidate_urls == ["https://museum.example/exhibitions/autumn"]
+    assert res_rss.claims == []
+
+    wp = json.dumps({"namespaces": ["wp/v2"], "routes": {"/wp/v2/artworks": {}}}).encode()
+    res_wp = classify("https://museum.example/wp-json/", wp, "application/json")
+    assert (res_wp.page_type, res_wp.method, res_wp.adapter) == ("collection_index", "adapter", "json-api")
+    assert res_wp.linked_candidate_urls == ["https://museum.example/wp-json/wp/v2/artworks"]
+
+
+def test_single_institution_alias_attribution_and_shared_domain_strictness():
+    html = (
+        b"<main><h1>Cabinet</h1><p>Accession Number: BK-1</p>"
+        b"<button>On display in 2.23</button><p>Institution: Rijksmuseum</p></main>"
+    )
+    parsed = classify("https://www.rijksmuseum.nl/en/collection/object/cabinet", html, "text/html").model_dump(mode="json")
+
+    single = enrich({
+        "entry_url": "https://www.rijksmuseum.nl/",
+        "institutions": [{"id": "rijks", "kind": "museum", "name": "Rijksmuseum Amsterdam", "split": "holdout"}],
+        "pages": {"https://www.rijksmuseum.nl/en/collection/object/cabinet": {
+            "classification": parsed, "captured_at": "2026-11-21T00:00:00+00:00", "selected": True, "fetched": True,
+        }},
+    })
+    assert single["claims"][0]["institution_id"] == "rijks"
+    assert single["claims"][0]["attribution_basis"] == "unambiguous_single_source_alias"
+    assert single["claims"][0]["positive_display_assertion"] is True
+
+    shared = enrich({
+        "entry_url": "https://network.example/",
+        "institutions": [
+            {"id": "a", "kind": "museum", "name": "Rijksmuseum Amsterdam", "split": "holdout"},
+            {"id": "b", "kind": "museum", "name": "National Annex", "split": "holdout"},
+        ],
+        "pages": {"https://network.example/obj": {
+            "classification": parsed, "captured_at": "2026-11-21T00:00:00+00:00", "selected": True, "fetched": True,
+        }},
+    })
+    assert shared["claims"][0]["institution_id"] is None
+    assert shared["claims"][0]["attribution_basis"] == "source_only"
+    assert shared["claims"][0]["positive_display_assertion"] is True
+
+    generic_only_html = (
+        b"<main><h1>Cabinet</h1><p>Accession Number: BK-1</p>"
+        b"<button>On display in 2.23</button><p>Institution: Museum</p></main>"
+    )
+    generic_parsed = classify("https://www.rijksmuseum.nl/en/obj", generic_only_html, "text/html").model_dump(mode="json")
+    generic = enrich({
+        "entry_url": "https://www.rijksmuseum.nl/",
+        "institutions": [{"id": "rijks", "kind": "museum", "name": "Rijksmuseum Amsterdam", "split": "holdout"}],
+        "pages": {"https://www.rijksmuseum.nl/en/obj": {
+            "classification": generic_parsed, "captured_at": "2026-11-21T00:00:00+00:00", "selected": True, "fetched": True,
+        }},
+    })
+    assert generic["claims"][0]["institution_id"] is None
+    assert generic["claims"][0]["attribution_basis"] == "source_only"
