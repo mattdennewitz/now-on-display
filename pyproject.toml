@@ -13,6 +13,7 @@ dependencies = [
     "defusedxml>=0.7,<1",
     "html5lib>=1.1,<2",
     "protego>=0.4,<1",
+    "firecrawl>=4.59,<5",
 ]
 
 [project.optional-dependencies]

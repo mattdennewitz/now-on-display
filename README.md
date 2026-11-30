@@ -65,14 +65,14 @@ Keep the gitignored output directory private. Repeating the command with the sam
 
 ### Extract one artwork from HTML
 
-Set `OPENROUTER_API_KEY` in your environment and run:
+Set `OPENROUTER_API_KEY` and, for URLs, `FIRECRAWL_API_KEY` in `.env`:
 
 ```sh
-uv run --locked nod-extract 'https://museum.example/collection/artwork'
-uv run --locked nod-extract ./artwork.html
+uv run --locked --env-file .env nod-extract 'https://museum.example/collection/artwork'
+uv run --locked --env-file .env nod-extract ./artwork.html
 ```
 
-This command sends the raw HTML to OpenRouter's `upstage/solar-mini-4-5` and prints one JSON record with `artist_name`, `artwork_title`, `accession_number`, and `display_status`. Status is `true` for on display and `false` for off display. If the page doesn't establish the status, the command exits with an error instead of guessing. Other missing fields are `null`. Local files must be UTF-8. The command does not render JavaScript; only submit HTML you can share with OpenRouter.
+For URLs, the [Firecrawl Python SDK](https://docs.firecrawl.dev/features/scrape) fetches fresh raw HTML. Local UTF-8 files skip Firecrawl. The command sends the HTML to OpenRouter's `upstage/solar-mini-4-5` and prints one JSON record with `artist_name`, `artwork_title`, `accession_number`, and `display_status`. Status is `true` for on display and `false` for off display. If the page doesn't establish the status, the command exits with an error instead of guessing. Other missing fields are `null`. Only submit HTML you can share with OpenRouter.
 
 ## Gallery footprint tiers
 

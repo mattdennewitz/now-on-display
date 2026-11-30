@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from firecrawl import Firecrawl, FirecrawlError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 MODEL = "upstage/solar-mini-4-5"
@@ -37,11 +38,27 @@ does not establish status; use null in those cases."""
 
 
 def _read_html(source: str) -> str:
-    if source.lower().startswith(("http://", "https://")):
-        request = Request(source, headers={"Accept": "text/html, application/xhtml+xml"})
-        with urlopen(request, timeout=30) as response:
-            return response.read().decode(response.headers.get_content_charset() or "utf-8-sig")
-    return Path(source).read_text(encoding="utf-8-sig")
+    if not source.lower().startswith(("http://", "https://")):
+        return Path(source).read_text(encoding="utf-8-sig")
+
+    api_key = os.environ.get("FIRECRAWL_API_KEY")
+    if not api_key:
+        raise ValueError("set FIRECRAWL_API_KEY to fetch URLs")
+    try:
+        document = Firecrawl(api_key=api_key, timeout=90, max_retries=0).scrape(
+            source, formats=["rawHtml"], max_age=0
+        )
+    except FirecrawlError as error:
+        raise ValueError(f"Firecrawl scrape failed: {error}") from error
+    status = document.metadata.status_code if document.metadata else None
+    if status is None:
+        raise ValueError("Firecrawl did not report a page HTTP status")
+    if not (200 <= status < 300 or status == 304):
+        raise ValueError(f"Firecrawl received HTTP {status} from the page")
+    html = document.raw_html
+    if not html or html.isspace():
+        raise ValueError("Firecrawl returned no raw HTML")
+    return html
 
 
 def _extract(html: str, api_key: str) -> Artwork:
@@ -84,7 +101,7 @@ def _extract(html: str, api_key: str) -> Artwork:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="nod-extract", description="Send artwork HTML to OpenRouter and print one JSON record."
+        prog="nod-extract", description="Fetch URL HTML with Firecrawl and extract artwork via OpenRouter."
     )
     parser.add_argument("source", metavar="URL_OR_FILE", help="HTTP(S) URL or local UTF-8 HTML file")
     args = parser.parse_args(argv)
@@ -93,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("set OPENROUTER_API_KEY")
     try:
         html = _read_html(args.source)
-    except (OSError, ValueError, LookupError) as error:
+    except (OSError, ValueError) as error:
         parser.exit(1, f"{parser.prog}: could not read HTML: {error}\n")
     try:
         artwork = _extract(html, api_key)
