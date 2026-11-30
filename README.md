@@ -72,7 +72,7 @@ uv run --locked nod-extract 'https://museum.example/collection/artwork'
 uv run --locked nod-extract ./artwork.html
 ```
 
-This command sends the raw HTML to OpenRouter's `upstage/solar-mini-4-5` and prints one JSON record with `artist_name`, `artwork_title`, `accession_number`, and `display_status`. Status is `"on display"`, `"off display"`, or `null` if the page doesn't establish it. Other missing fields are also `null`. Local files must be UTF-8. The command does not render JavaScript; only submit HTML you can share with OpenRouter.
+This command sends the raw HTML to OpenRouter's `upstage/solar-mini-4-5` and prints one JSON record with `artist_name`, `artwork_title`, `accession_number`, and `display_status`. Status is `true` for on display and `false` for off display. If the page doesn't establish the status, the command exits with an error instead of guessing. Other missing fields are `null`. Local files must be UTF-8. The command does not render JavaScript; only submit HTML you can share with OpenRouter.
 
 ## Gallery footprint tiers
 
