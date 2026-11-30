@@ -29,10 +29,50 @@ The website column contains official gallery URLs, not directory-profile URLs. T
 
 ## Crawling implementation plans
 
-These are implementation plans, not an implemented crawling engine. Execute them in order:
+The first plan has an offline, direct-only replay implementation. Production work stays gated on a decision from an adequate held-out archive:
 
-1. [Budgeted crawl probe engine](CRAWL_PROBE_PLAN.md): bounded site discovery, metadata classification, strategy selection, and cost accounting.
+1. [Budgeted crawl probe engine](CRAWL_PROBE_PLAN.md): bounded site discovery, subject-bound display evidence, paired replay, and request/byte accounting. See the [cohort and capture verdict](probe-study/RESULT.md).
 2. [Production crawling and display-evidence system](CRAWL_PRODUCTION_PLAN.md): production persistence, orchestration, recurring refresh, artwork identity, and authenticated evidence access after step 1 passes acceptance.
+
+### Offline crawl probe
+
+With Python 3.12+ and `uv`, install the locked environment with `uv sync --locked --extra test`. The CLI does not fetch live URLs:
+
+```sh
+.venv/bin/nod-probe import-seeds --museums art-museums.csv --galleries us-art-galleries.csv
+.venv/bin/nod-probe sources
+.venv/bin/nod-probe replay --corpus probe-study --config probe-study/config.toml --format markdown
+.venv/bin/nod-probe report --campaign replay --format json
+.venv/bin/python -m pytest tests/probe -q
+```
+
+Use `--state PATH` before the subcommand to keep state somewhere other than `.probe-state/`. `replay` accepts an archive directory or its `manifest.json`. Keep the decoded response bodies under the manifest directory. The manifest indexes exact canonical request URLs, UTC capture times, HTTP status or transport errors, safe response headers, decoded sizes and SHA-256 hashes, and provenance. Uncaptured requests are archive misses, not live fallbacks or HTTP statuses. A frozen `reference.json` beside the manifest binds the independently adjudicated inventory to its SHA-256; see the [claim rubric](probe-study/CLAIM_RUBRIC.md).
+
+The same state and campaign resume without resetting the budgets; use `replay --campaign NAME` for a fresh run. Each policy stores attempts, snapshots, and evidence in its own SQLite state directory. Exit `2` means invalid input; exit `3` means the capture gate or comparison is inconclusive, a run was incomplete, or a writer already holds the state lock. The included research archive is intentionally gated: no network or paid collection is available through this CLI.
+
+### Collecting an authorized replay archive
+
+Use the separate capture command only after authorizing public collection. The pilot uses the frozen 24 sources and the contact and caps in `probe-study/capture.toml`. Direct collection sends only public GETs, honors robots, enforces hostname pacing and cooldowns, and uses neither a browser nor paid providers:
+
+```sh
+umask 077
+.venv/bin/python -m now_on_display.capture \
+  --cohort probe-study --config probe-study/capture.toml \
+  --output .probe-captures/pilot --source-limit 24
+```
+
+Keep the gitignored output directory private. Repeating the command with the same inputs resumes capture without refetching recorded URLs; the completed manifest is immutable. `manifest.json` and its hashed `bodies/` directory are replay input; `review-index.json` lists the captured pages and access outcomes without showing arm membership or classifications. Both independent reviewers need the archive. Adjudicate their inventory into `reference.json` beside the capture manifest before invoking `nod-probe replay --corpus .probe-captures/pilot --config probe-study/capture.toml`.
+
+### Extract one artwork from HTML
+
+Set `OPENROUTER_API_KEY` and, for URLs, `FIRECRAWL_API_KEY` in `.env`:
+
+```sh
+uv run --locked --env-file .env nod-extract 'https://museum.example/collection/artwork'
+uv run --locked --env-file .env nod-extract ./artwork.html
+```
+
+For URLs, the [Firecrawl Python SDK](https://docs.firecrawl.dev/features/scrape) fetches fresh raw HTML. Local UTF-8 files skip Firecrawl. The command sends the HTML to OpenRouter's `upstage/solar-mini-4-5` and prints one JSON record with `artist_name`, `artwork_title`, `accession_number`, and `display_status`. Status is `true` for on display and `false` for off display. If the page doesn't establish the status, the command exits with an error instead of guessing. Other missing fields are `null`. Only submit HTML you can share with OpenRouter.
 
 ## Gallery footprint tiers
 

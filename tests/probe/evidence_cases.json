@@ -1,0 +1,199 @@
+[
+  {
+    "id": "html-present",
+    "url": "https://venue.example/record/ballad",
+    "mime": "text/html; charset=UTF-8",
+    "body": "<!doctype html><html><head><title>Trade name | Ballad Bowl</title></head><body><main><h1>Ballad Bowl</h1><table><tr><th>Accession number</th><td>BB.14</td></tr><tr><th>Presented by</th><td>Cedar Civic Museum</td></tr></table><p>Ballad Bowl is on view in <em>Gallery 4</em>.</p></main></body></html>",
+    "page_type": "object_detail", "method": "heuristic", "adapter": "generic-html",
+    "fields": {
+      "identified_artworks": [["Ballad Bowl", "Ballad Bowl", "/html/body/main/h1"]],
+      "stable_object_identifiers": [["Ballad Bowl", "BB.14", "/html/body/main/table/tr[1]/td"]],
+      "explicit_display_status": [["Ballad Bowl", "Ballad Bowl is on view in Gallery 4.", "/html/body/main/p"]],
+      "physical_location": [["Ballad Bowl", "Ballad Bowl is on view in Gallery 4.", "/html/body/main/p"]]
+    },
+    "claims": [{"subject": "Ballad Bowl", "assertion_type": "on_view", "venue": "Gallery 4", "physical": true, "institution": "Cedar Civic Museum", "quote": "Ballad Bowl is on view in Gallery 4.", "location": "/html/body/main/p"}]
+  },
+  {
+    "id": "html-address-and-other-subject",
+    "url": "https://venue.example/objects/coral",
+    "mime": "text/html",
+    "body": "<html><head><title>Harbor Arts</title></head><body><main><h1>Coral Print</h1><dl><dt>Accession</dt><dd>HV-12</dd></dl><article><h2>Visiting work: Harbor Reel</h2><p>On view in Gallery 9.</p></article><p>Frieze is on view in Gallery 5.</p><p>Coral Print will be on view in the South Wing.</p></main><footer><address>17 Market Quay</address><p>On view in the Grand Lobby.</p></footer></body></html>",
+    "page_type": "object_detail", "method": "heuristic", "adapter": "generic-html",
+    "fields": {
+      "identified_artworks": [["Coral Print", "Coral Print", "/html/body/main/h1"]],
+      "stable_object_identifiers": [["Coral Print", "HV-12", "/html/body/main/dl/dd"]],
+      "physical_location": [[null, "17 Market Quay", "/html/body/footer/address"]]
+    },
+    "ambiguous": ["explicit_display_status"],
+    "claims": []
+  },
+  {
+    "id": "archive-exhibition-with-work",
+    "url": "https://paper.example/news/blue-years",
+    "mime": "application/ld+json",
+    "body": {"@context": "https://schema.org", "@type": "ExhibitionEvent", "name": "The Blue Years", "startDate": "2016-03-01T18:30:00-05:00", "endDate": "2016-05-01", "location": {"@type": "Place", "name": "The Lantern"}, "organizer": {"@type": "Organization", "name": "Lantern Archive"}, "workFeatured": [{"@type": "VisualArtwork", "name": "Winter Etude", "identifier": "LE-19"}], "about": {"@type": "VisualArtwork", "name": "Unexhibited Draft"}},
+    "page_type": "exhibition_detail", "method": "heuristic", "adapter": "generic-jsonld",
+    "fields": {
+      "identified_artworks": [["Winter Etude", "Winter Etude", "/workFeatured/0/name"]],
+      "stable_object_identifiers": [["Winter Etude", "LE-19", "/workFeatured/0/identifier"]],
+      "exhibition_dates": [["The Blue Years", "2016-03-01T18:30:00-05:00", "/startDate"], ["The Blue Years", "2016-05-01", "/endDate"]],
+      "physical_location": [["The Blue Years", "The Lantern", "/location/name"], ["Winter Etude", "The Lantern", "/location/name"]]
+    },
+    "claims": [
+      {"subject": "The Blue Years", "subject_type": "exhibition", "assertion_type": "exhibition", "venue": "The Lantern", "start_date": "2016-03-01", "end_date": "2016-05-01", "institution": "Lantern Archive", "physical": true, "quote": "The Blue Years", "location": "/name"},
+      {"subject": "Winter Etude", "assertion_type": "exhibition", "venue": "The Lantern", "start_date": "2016-03-01", "end_date": "2016-05-01", "institution": "Lantern Archive", "physical": true, "quote": "Winter Etude", "location": "/workFeatured/0/name"}
+    ]
+  },
+  {
+    "id": "html-upcoming-without-works",
+    "url": "https://light.example/program/return",
+    "mime": "text/html",
+    "body": "<main itemscope itemtype='https://schema.org/ExhibitionEvent'><h1>Return of the Light</h1><dl><dt>Venue</dt><dd>South Hall</dd></dl><time itemprop='startDate' datetime='2090-06-06'>June 6</time><time itemprop='endDate' datetime='2090-09-01'>September 1</time><p>Checklist to be announced.</p></main>",
+    "page_type": "exhibition_detail", "method": "heuristic", "adapter": "generic-html",
+    "fields": {
+      "exhibition_dates": [["Return of the Light", "2090-06-06", "/html/body/main/time[1]/@datetime"], ["Return of the Light", "2090-09-01", "/html/body/main/time[2]/@datetime"]],
+      "physical_location": [["Return of the Light", "South Hall", "/html/body/main/dl/dd"]]
+    },
+    "claims": [{"subject": "Return of the Light", "subject_type": "exhibition", "assertion_type": "exhibition", "venue": "South Hall", "start_date": "2090-06-06", "end_date": "2090-09-01", "physical": true, "quote": "Return of the Light", "location": "/html/body/main/h1"}]
+  },
+  {
+    "id": "graph-online-with-physical-address",
+    "url": "https://remote.example/rooms/spring",
+    "mime": "application/json",
+    "body": {"@context": "https://schema.org", "@graph": [{"@type": "Museum", "name": "Graph Museum", "address": {"@type": "PostalAddress", "streetAddress": "18 Wren Lane"}}, {"@type": "Event", "name": "Cloud Exhibition", "eventAttendanceMode": "https://schema.org/OnlineEventAttendanceMode", "location": {"@type": "Place", "name": "East Gallery"}, "workPresented": "Silver Transit"}]},
+    "page_type": "exhibition_detail", "method": "heuristic", "adapter": "generic-jsonld",
+    "fields": {
+      "identified_artworks": [["Silver Transit", "Silver Transit", "/@graph/1/workPresented"]],
+      "physical_location": [[null, "18 Wren Lane", "/@graph/0/address/streetAddress"]],
+      "explicit_display_status": [["Cloud Exhibition", "https://schema.org/OnlineEventAttendanceMode", "/@graph/1/eventAttendanceMode"], ["Silver Transit", "https://schema.org/OnlineEventAttendanceMode", "/@graph/1/eventAttendanceMode"]]
+    },
+    "claims": [
+      {"subject": "Cloud Exhibition", "subject_type": "exhibition", "assertion_type": "online_only", "physical": false, "quote": "https://schema.org/OnlineEventAttendanceMode", "location": "/@graph/1/eventAttendanceMode"},
+      {"subject": "Silver Transit", "assertion_type": "online_only", "physical": false, "quote": "Silver Transit", "location": "/@graph/1/workPresented"}
+    ]
+  },
+  {
+    "id": "omeka-item-contradictory",
+    "url": "https://camellia.example/cms/api/items/81",
+    "mime": "application/json",
+    "body": {"@context": {"o": "http://omeka.org/s/vocabs/o#"}, "@id": "https://camellia.example/cms/api/items/81", "@type": ["o:Item", "dctype:PhysicalObject"], "o:id": 81, "o:title": "Wool Map", "o:owner": {"name": "CMS Operator"}, "dcterms:identifier": [{"@value": "WM-03"}], "local:display": [{"property_label": "Display Status", "@value": "On view in Room D"}, {"property_label": "Display Status", "@value": "Not on view"}]},
+    "page_type": "object_detail", "method": "adapter", "adapter": "omeka-s",
+    "fields": {
+      "identified_artworks": [["Wool Map", "Wool Map", "/o:title"]],
+      "stable_object_identifiers": [["Wool Map", "81", "/o:id"], ["Wool Map", "WM-03", "/dcterms:identifier/0/@value"]],
+      "explicit_display_status": [["Wool Map", "On view in Room D", "/local:display/0/@value"], ["Wool Map", "Not on view", "/local:display/1/@value"]],
+      "physical_location": [["Wool Map", "On view in Room D", "/local:display/0/@value"]]
+    },
+    "claims": [
+      {"subject": "Wool Map", "assertion_type": "contradictory", "conflicting_assertion": "on_view", "venue": "Room D", "physical": true, "quote": "On view in Room D", "location": "/local:display/0/@value"},
+      {"subject": "Wool Map", "assertion_type": "contradictory", "conflicting_assertion": "not_on_view", "physical": false, "quote": "Not on view", "location": "/local:display/1/@value"}
+    ]
+  },
+  {
+    "id": "omeka-item-set-observed-links",
+    "url": "https://camellia.example/custom/api/item_sets",
+    "mime": "application/json",
+    "body": [{"@context": "https://omeka.org/s/vocabs/o#", "@id": "https://camellia.example/custom/api/item_sets/11", "@type": "o:ItemSet", "o:id": 11, "o:title": "Folding Maps", "o:items": [{"@id": "https://camellia.example/custom/api/items/81"}]}],
+    "page_type": "collection_index", "method": "adapter", "adapter": "omeka-s",
+    "links": ["https://camellia.example/custom/api/item_sets/11", "https://camellia.example/custom/api/items/81"],
+    "fields": {"pagination_or_object_links": [[null, "https://camellia.example/custom/api/item_sets/11", "/0/@id"], [null, "https://camellia.example/custom/api/items/81", "/0/o:items/0/@id"]]},
+    "claims": []
+  },
+  {
+    "id": "iiif-digital-collection",
+    "url": "https://lantern.example/iiif/all",
+    "mime": "application/json",
+    "body": {"@context": "http://iiif.io/api/presentation/3/context.json", "type": "Collection", "id": "https://lantern.example/iiif/all", "label": {"en": ["Treasures Exhibition"]}, "items": [{"type": "Manifest", "id": "https://lantern.example/iiif/quilt", "label": {"en": ["Amber Quilt"]}}], "seeAlso": [{"id": "https://lantern.example/api/collection", "type": "Dataset", "format": "application/json"}]},
+    "page_type": "collection_index", "method": "adapter", "adapter": "iiif-3",
+    "links": ["https://lantern.example/api/collection", "https://lantern.example/iiif/quilt"],
+    "fields": {
+      "identified_artworks": [["Amber Quilt", "Amber Quilt", "/items/0/label/en/0"]],
+      "pagination_or_object_links": [[null, "https://lantern.example/iiif/quilt", "/items/0/id"], [null, "https://lantern.example/api/collection", "/seeAlso/0/id"]]
+    },
+    "claims": []
+  },
+  {
+    "id": "iiif-digital-manifest",
+    "url": "https://lantern.example/iiif/quilt",
+    "mime": "application/json",
+    "body": {"@context": ["https://iiif.io/api/presentation/3/context.json"], "type": "Manifest", "id": "https://lantern.example/iiif/quilt", "label": {"en": ["Amber Quilt"]}, "metadata": [{"label": {"en": ["Accession number"]}, "value": {"en": ["AQ-7"]}}, {"label": {"en": ["Location"]}, "value": {"en": ["Annex Gallery"]}}], "items": [{"type": "Canvas", "id": "https://lantern.example/iiif/quilt/img/0", "label": {"en": ["Face"]}}]},
+    "page_type": "object_detail", "method": "adapter", "adapter": "iiif-3",
+    "fields": {
+      "identified_artworks": [["Amber Quilt", "Amber Quilt", "/label/en/0"]],
+      "stable_object_identifiers": [["Amber Quilt", "AQ-7", "/metadata/0/value/en/0"]]
+    },
+    "ambiguous": ["physical_location"],
+    "claims": []
+  },
+  {
+    "id": "html-collection-and-next",
+    "url": "https://archive.example/stock/",
+    "mime": "text/html",
+    "body": "<html><head><link rel='next' href='?p=2'></head><body><h1>Collection</h1><ul><li><a href='/objects/brass'>Brass Vessel</a></li><li><a href='/objects/flint'>Flint Book</a></li><li><a href='/objects/fern'>Fern Window</a></li></ul></body></html>",
+    "page_type": "collection_index", "method": "heuristic", "adapter": "generic-html",
+    "links": ["https://archive.example/objects/brass", "https://archive.example/objects/fern", "https://archive.example/objects/flint", "https://archive.example/stock/?p=2"],
+    "fields": {"pagination_or_object_links": [[null, "?p=2", "/html/head/link/@href"], [null, "/objects/brass", "/html/body/ul/li[1]/a/@href"], [null, "/objects/flint", "/html/body/ul/li[2]/a/@href"], [null, "/objects/fern", "/html/body/ul/li[3]/a/@href"]]},
+    "claims": []
+  },
+  {
+    "id": "generic-embedded-record",
+    "url": "https://bramble.example/interpreted/tangle",
+    "mime": "text/html",
+    "body": "<html><head><script type='application/ld+json'>{\"@type\":\"VisualArtwork\",\"name\":\"Tangle\",\"displayStatus\":\"Not on view\",\"identifier\":{\"@type\":\"PropertyValue\",\"value\":\"BR-47\"}}</script></head><body></body></html>",
+    "page_type": "object_detail", "method": "heuristic", "adapter": "generic-jsonld",
+    "fields": {
+      "identified_artworks": [["Tangle", "Tangle", "/html/head/script::/name"]],
+      "stable_object_identifiers": [["Tangle", "BR-47", "/html/head/script::/identifier/value"]],
+      "explicit_display_status": [["Tangle", "Not on view", "/html/head/script::/displayStatus"]]
+    },
+    "claims": [{"subject": "Tangle", "assertion_type": "not_on_view", "physical": false, "quote": "Not on view", "location": "/html/head/script::/displayStatus"}]
+  },
+  {
+    "id": "omeka-generator-observed-api",
+    "url": "https://camellia.example/record/view/43",
+    "mime": "text/html",
+    "body": "<html><head><meta name='generator' content='Omeka S 4.0'><link rel='alternate' type='application/json' href='/odd-location/api/items/43'></head><body><h1>Digital resources</h1></body></html>",
+    "page_type": "unknown", "method": "adapter", "adapter": "omeka-s",
+    "links": ["https://camellia.example/odd-location/api/items/43"],
+    "fields": {"pagination_or_object_links": [[null, "/odd-location/api/items/43", "/html/head/link/@href"]]},
+    "claims": []
+  },
+  {
+    "id": "html-future-work-with-dates",
+    "url": "https://prairie.example/edition/river",
+    "mime": "text/html",
+    "body": "<article><h1>River Line</h1><p>Accession: RP-5</p><p>Start date: 2090-10-12</p><p>End date: 2091-04-14</p><p>River Line will be on view in Gallery 2.</p></article>",
+    "page_type": "object_detail", "method": "heuristic", "adapter": "generic-html",
+    "fields": {
+      "identified_artworks": [["River Line", "River Line", "/html/body/article/h1"]],
+      "stable_object_identifiers": [["River Line", "RP-5", "/html/body/article/p[1]"]],
+      "exhibition_dates": [["River Line", "2090-10-12", "/html/body/article/p[2]"], ["River Line", "2091-04-14", "/html/body/article/p[3]"]],
+      "explicit_display_status": [["River Line", "River Line will be on view in Gallery 2.", "/html/body/article/p[4]"]],
+      "physical_location": [["River Line", "River Line will be on view in Gallery 2.", "/html/body/article/p[4]"]]
+    },
+    "claims": [{"subject": "River Line", "assertion_type": "on_view", "venue": "Gallery 2", "start_date": "2090-10-12", "end_date": "2091-04-14", "physical": true, "quote": "River Line will be on view in Gallery 2.", "location": "/html/body/article/p[4]"}]
+  },
+  {
+    "id": "schema-inconsistent-display-dates",
+    "url": "https://copper.example/waves",
+    "mime": "application/ld+json",
+    "body": {"@type": "VisualArtwork", "name": "Copper Waves", "displayStatus": "On view in Oak Room", "displayStartDate": ["2024-02-02", "2090-02-02"], "publisher": {"@type": "Person", "name": "Mary Doe"}},
+    "page_type": "object_detail", "method": "heuristic", "adapter": "generic-jsonld",
+    "fields": {
+      "identified_artworks": [["Copper Waves", "Copper Waves", "/name"]],
+      "exhibition_dates": [["Copper Waves", "2024-02-02", "/displayStartDate/0"], ["Copper Waves", "2090-02-02", "/displayStartDate/1"]],
+      "explicit_display_status": [["Copper Waves", "On view in Oak Room", "/displayStatus"]],
+      "physical_location": [["Copper Waves", "On view in Oak Room", "/displayStatus"]]
+    },
+    "claims": []
+  },
+  {
+    "id": "ambiguous-js-shell-url-label",
+    "url": "https://empty.example/exhibitions/object/90",
+    "mime": "text/html",
+    "body": "<title>Gallery 4 Collection</title><div id='app'></div><script>const data = {name:'Unparsed Work', status:'On view in Room G', accession:'001', startDate:'2024-08-12', nextPage:'/objects/2'}</script><meta name='generator' content='Omeka S 4'>",
+    "page_type": "unknown", "method": "heuristic", "adapter": "generic-html",
+    "ambiguous": ["exhibition_dates", "explicit_display_status", "identified_artworks", "pagination_or_object_links", "physical_location", "stable_object_identifiers"],
+    "fields": {}, "claims": []
+  }
+]

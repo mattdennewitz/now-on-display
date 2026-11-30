@@ -1,0 +1,1380 @@
+{
+  "schema_version": 1,
+  "scope": "Local repository research only; no external or paid requests, no cohort replacements.",
+  "artifact_counts_by_extension": {
+    ".csv": 7,
+    ".gz": 39,
+    ".html": 4,
+    ".js": 8,
+    ".json": 532,
+    ".ndjson": 18,
+    ".tsv": 1,
+    ".txt": 2
+  },
+  "record_occurrences_including_duplicate_exports": {
+    "context_batch_error": 92,
+    "context_batch_item": 3299,
+    "context_html_payload": 2,
+    "context_markdown_payload": 2788,
+    "context_scrape_result": 3426,
+    "curated_ledger_reference": 2377,
+    "native_failure_note": 2,
+    "native_reader_excerpt": 274,
+    "search_result": 2081,
+    "standalone_html": 4
+  },
+  "record_shape_example_paths": {
+    "context_batch_error": "gallery-research/activity-part0.ndjson.gz",
+    "context_batch_item": "gallery-research/activity-part0.ndjson.gz",
+    "context_html_payload": "gallery-research/adaa-full.txt",
+    "context_markdown_payload": "gallery-research/activity-part0.ndjson.gz",
+    "context_scrape_result": "gallery-research/activity-part0.ndjson.gz",
+    "curated_ledger_reference": "art-museums-sources.csv",
+    "native_failure_note": "museum-research/us/raw/native-sanjose-error.json",
+    "native_reader_excerpt": "museum-research/eu-south-east/raw/native-access-0.json",
+    "search_result": "gallery-research/coverage-denver.json",
+    "standalone_html": "museum-research/us/raw/aamd-members-page1.html"
+  },
+  "standalone_html_candidates": [
+    {
+      "artifact": "museum-research/us/raw/aamd-members-page1.html",
+      "local_bytes": 29194,
+      "local_sha256": "e841b9c5d7fd679fa34cbd3203acd92210bb7c48cc320dbb4f638f726715c53c",
+      "markup_canonical": null,
+      "distinct_anchor_hrefs": 21,
+      "same_host_link_examples": [],
+      "missing": [
+        "request record",
+        "observed status",
+        "response headers",
+        "capture time"
+      ]
+    },
+    {
+      "artifact": "museum-research/us/raw/native-bechtler.html",
+      "local_bytes": 935223,
+      "local_sha256": "1a26d16c0afd96dedab5e368201b41af5e695b3c99ac673f3e0d4c5bc42e054d",
+      "markup_canonical": "https://www.bechtler.org/visit",
+      "distinct_anchor_hrefs": 40,
+      "same_host_link_examples": [
+        "https://www.bechtler.org/",
+        "https://www.bechtler.org/aboutus",
+        "https://www.bechtler.org/artbreak"
+      ],
+      "missing": [
+        "request record",
+        "observed status",
+        "response headers",
+        "capture time"
+      ]
+    },
+    {
+      "artifact": "museum-research/us/raw/native-frick.html",
+      "local_bytes": 370420,
+      "local_sha256": "96c85bd7128634c9d3d106dd283db8261de3a9cbdfc4e09944da3f2f82bbfcc4",
+      "markup_canonical": "https://www.frick.org/visit",
+      "distinct_anchor_hrefs": 126,
+      "same_host_link_examples": [
+        "https://www.frick.org/",
+        "https://www.frick.org/about",
+        "https://www.frick.org/about/annual_reports"
+      ],
+      "missing": [
+        "request record",
+        "observed status",
+        "response headers",
+        "capture time"
+      ]
+    },
+    {
+      "artifact": "museum-research/us/raw/native-wellin.html",
+      "local_bytes": 27388,
+      "local_sha256": "00473ef706996f322ba6ac12c7b7c6900cb3c84d620855a63ced0f371a1bb27f",
+      "markup_canonical": "https://www.hamilton.edu/wellin/visit",
+      "distinct_anchor_hrefs": 38,
+      "same_host_link_examples": [
+        "https://www.hamilton.edu/mobile/map/index.html",
+        "https://www.hamilton.edu/wellin/",
+        "https://www.hamilton.edu/wellin/about/"
+      ],
+      "missing": [
+        "request record",
+        "observed status",
+        "response headers",
+        "capture time"
+      ]
+    }
+  ],
+  "native_failure_notes": [
+    {
+      "artifact": "museum-research/us/raw/native-sanjose-error.json",
+      "url": "https://sjmusart.org/hours-and-admissions",
+      "reported_error": "HTTP Error 403: Forbidden"
+    },
+    {
+      "artifact": "museum-research/us/raw/native-shelburne-error.json",
+      "url": "https://shelburnemuseum.org/visit/",
+      "reported_error": "HTTP Error 403: Forbidden"
+    }
+  ],
+  "exclusions": {
+    "context": "Batch ok/error are tool outcomes, not target statuses. Search excerpts and extracted Markdown/HTML/bytes are not accompanied by target status, HTTP response headers and observed capture time. Result URLs, cache age and job timing do not establish redirect chains or capture time.",
+    "native_reader": "Reader output includes a URL, content type and excerpts, not an observed HTTP envelope with original decoded bytes, status, headers and time. Native failure notes are not complete response records.",
+    "research_metadata": "Ledgers supply curated evidence and checked dates, not fetch metadata. Standalone documents, scripts, member-directory extracts and crawl submission/status files do not supply request-to-response provenance for replay.",
+    "linked_review": "Standalone HTML has navigational links, but neither a verified originating response nor a verified linked response graph. No qualifying robots or sitemap responses were identified. Zero verified access blocks does not imply the sites are accessible."
+  },
+  "verified_response_count": 0,
+  "reference_inventory": null,
+  "reference_status": "not_reviewable",
+  "independent_reviewers": 0,
+  "counts_by_split_and_kind": [
+    {
+      "split": "development",
+      "kind": "museum",
+      "target_institutions": 4,
+      "institutions": 4,
+      "institution_imbalance": 0,
+      "sources": 4,
+      "hosts": 4,
+      "strata": {
+        "AT / unknown": 1,
+        "BE / unknown": 1,
+        "GB / Scotland": 1,
+        "US / VA": 1
+      },
+      "unreviewable_institutions": 4,
+      "unresolved_institutions": 4,
+      "verified_blocked_institutions": 0,
+      "unreviewable_sources": 4,
+      "unresolved_sources": 4,
+      "verified_blocked_sources": 0,
+      "unreviewable_hosts": 4,
+      "unresolved_hosts": 4,
+      "verified_blocked_hosts": 0
+    },
+    {
+      "split": "development",
+      "kind": "gallery",
+      "target_institutions": 4,
+      "institutions": 4,
+      "institution_imbalance": 0,
+      "sources": 4,
+      "hosts": 4,
+      "strata": {
+        "Large / Blue-Chip": 1,
+        "Medium / Mid-Tier": 2,
+        "Small / Boutique": 1
+      },
+      "unreviewable_institutions": 4,
+      "unresolved_institutions": 4,
+      "verified_blocked_institutions": 0,
+      "unreviewable_sources": 4,
+      "unresolved_sources": 4,
+      "verified_blocked_sources": 0,
+      "unreviewable_hosts": 4,
+      "unresolved_hosts": 4,
+      "verified_blocked_hosts": 0
+    },
+    {
+      "split": "holdout",
+      "kind": "museum",
+      "target_institutions": 8,
+      "institutions": 8,
+      "institution_imbalance": 0,
+      "sources": 8,
+      "hosts": 7,
+      "strata": {
+        "AT / unknown": 1,
+        "FI / unknown": 1,
+        "GB / England": 1,
+        "GB / Scotland": 1,
+        "IT / unknown": 1,
+        "US / DC": 2,
+        "US / NY": 1
+      },
+      "unreviewable_institutions": 8,
+      "unresolved_institutions": 8,
+      "verified_blocked_institutions": 0,
+      "unreviewable_sources": 8,
+      "unresolved_sources": 8,
+      "verified_blocked_sources": 0,
+      "unreviewable_hosts": 7,
+      "unresolved_hosts": 7,
+      "verified_blocked_hosts": 0
+    },
+    {
+      "split": "holdout",
+      "kind": "gallery",
+      "target_institutions": 8,
+      "institutions": 8,
+      "institution_imbalance": 0,
+      "sources": 8,
+      "hosts": 8,
+      "strata": {
+        "Large / Blue-Chip": 2,
+        "Medium / Mid-Tier": 3,
+        "Small / Boutique": 3
+      },
+      "unreviewable_institutions": 8,
+      "unresolved_institutions": 8,
+      "verified_blocked_institutions": 0,
+      "unreviewable_sources": 8,
+      "unresolved_sources": 8,
+      "verified_blocked_sources": 0,
+      "unreviewable_hosts": 8,
+      "unresolved_hosts": 8,
+      "verified_blocked_hosts": 0
+    }
+  ],
+  "sources": [
+    {
+      "source_id": "01347ebdf1826ce11e24062514eebb96ba0a6fba8ee5b3dfc4ed02bd00556aca",
+      "entry_url": "https://www.paulacoopergallery.com/",
+      "hostname": "www.paulacoopergallery.com",
+      "institutions": [
+        {
+          "id": "91e64ba4bebfe1d050116649509eee130f229c685b3de225f467957523d2b754",
+          "kind": "gallery",
+          "name": "Paula Cooper Gallery",
+          "split": "development"
+        }
+      ],
+      "unqualified_references": {
+        "context_batch_item": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": false,
+          "example": {
+            "url": "http://www.paulacoopergallery.com/",
+            "artifact": "gallery-research/activity-part4.ndjson.gz"
+          }
+        },
+        "context_markdown_payload": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.paulacoopergallery.com/",
+            "artifact": "gallery-research/activity-part4.ndjson.gz"
+          }
+        },
+        "context_scrape_result": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.paulacoopergallery.com/",
+            "artifact": "gallery-research/activity-part4.ndjson.gz"
+          }
+        }
+      },
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://www.paulacoopergallery.com/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "059a552297c3e683404fdb2532d6a46f42cfc82dd21c040daf315fe4178dcd1c",
+      "entry_url": "https://www.pierartscentre.com/",
+      "hostname": "www.pierartscentre.com",
+      "institutions": [
+        {
+          "id": "3c074006cf7c777e1b3fd9b4d2dc0ea15b34682eb8df106668f8dbbdc64ed544",
+          "kind": "museum",
+          "name": "The Pier Arts Centre",
+          "split": "development"
+        }
+      ],
+      "unqualified_references": {
+        "context_batch_item": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": false,
+          "example": {
+            "url": "http://www.pierartscentre.com/",
+            "artifact": "museum-research/uk/official-part0.ndjson.gz"
+          }
+        },
+        "context_markdown_payload": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.pierartscentre.com/",
+            "artifact": "museum-research/uk/official-part0.ndjson.gz"
+          }
+        },
+        "context_scrape_result": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.pierartscentre.com/",
+            "artifact": "museum-research/uk/official-part0.ndjson.gz"
+          }
+        },
+        "curated_ledger_reference": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.pierartscentre.com/",
+            "artifact": "art-museums-sources.csv"
+          }
+        }
+      },
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://www.pierartscentre.com/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "12defad4dfb69739c1ba05719d33ed6eb11dfac63855541989305fa4848a7609",
+      "entry_url": "https://www.belvedere.at/en/visit/lower-belvedere",
+      "hostname": "www.belvedere.at",
+      "institutions": [
+        {
+          "id": "4e154a47018451edb569786e6e7b3f79a4f8934030f1b6b2f6ff88a03830c0e4",
+          "kind": "museum",
+          "name": "Lower Belvedere",
+          "split": "holdout"
+        }
+      ],
+      "unqualified_references": {
+        "context_batch_error": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": false,
+          "example": {
+            "url": "https://www.belvedere.at/en/upper-belvedere",
+            "artifact": "museum-research/eu-west/raw/batch-part-0.ndjson"
+          }
+        },
+        "context_batch_item": {
+          "distinct_host_urls": 3,
+          "matching_entry_url": false,
+          "example": {
+            "url": "https://www.belvedere.at/en/belvedere-21",
+            "artifact": "museum-research/eu-west/raw/batch-part-0.ndjson"
+          }
+        },
+        "context_markdown_payload": {
+          "distinct_host_urls": 3,
+          "matching_entry_url": false,
+          "example": {
+            "url": "https://www.belvedere.at/en/visit",
+            "artifact": "museum-research/eu-west/raw/batch2-part-0.ndjson"
+          }
+        },
+        "context_scrape_result": {
+          "distinct_host_urls": 4,
+          "matching_entry_url": false,
+          "example": {
+            "url": "https://www.belvedere.at/en/upper-belvedere",
+            "artifact": "museum-research/eu-west/raw/batch-part-0.ndjson"
+          }
+        },
+        "curated_ledger_reference": {
+          "distinct_host_urls": 5,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.belvedere.at/en/visit/lower-belvedere",
+            "artifact": "art-museums-sources.csv"
+          }
+        },
+        "native_reader_excerpt": {
+          "distinct_host_urls": 3,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.belvedere.at/en/visit/lower-belvedere",
+            "artifact": "museum-research/eu-west/raw/extra-lower-belvedere.json"
+          }
+        },
+        "search_result": {
+          "distinct_host_urls": 3,
+          "matching_entry_url": false,
+          "example": {
+            "url": "https://www.belvedere.at/en",
+            "artifact": "museum-research/eu-west/raw/discovery-fix-1.json"
+          }
+        }
+      },
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://www.belvedere.at/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "25890dbade7be503b6213bc28e23cb8dc8446957a5dbd2fb674896e4edc2213f",
+      "entry_url": "https://americanart.si.edu/visit/renwick",
+      "hostname": "americanart.si.edu",
+      "institutions": [
+        {
+          "id": "a95c21a60cb8c2ad1c122ca30710c487a06692f0431db27656f32c482e55c526",
+          "kind": "museum",
+          "name": "Renwick Gallery",
+          "split": "holdout"
+        }
+      ],
+      "unqualified_references": {
+        "context_batch_item": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://americanart.si.edu/visit/renwick",
+            "artifact": "museum-research/us/raw/additions-0.ndjson"
+          }
+        },
+        "context_markdown_payload": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://americanart.si.edu/visit/renwick",
+            "artifact": "museum-research/us/raw/additions-0.ndjson"
+          }
+        },
+        "context_scrape_result": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://americanart.si.edu/visit/renwick",
+            "artifact": "museum-research/us/raw/additions-0.ndjson"
+          }
+        },
+        "curated_ledger_reference": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://americanart.si.edu/visit/renwick",
+            "artifact": "art-museums-sources.csv"
+          }
+        }
+      },
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://americanart.si.edu/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "269900f98cca8990d38973c7b9d534e61cb6b6d6e393970fc67835cb00c56ec7",
+      "entry_url": "https://www.sibylgallery.com/",
+      "hostname": "www.sibylgallery.com",
+      "institutions": [
+        {
+          "id": "4d27cf4e0fe9b3d0fc4689302486a3c53c610a3c421b81acc16be309d19f39d2",
+          "kind": "gallery",
+          "name": "Sibyl Gallery",
+          "split": "holdout"
+        }
+      ],
+      "unqualified_references": {
+        "context_batch_item": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": false,
+          "example": {
+            "url": "http://www.sibylgallery.com/",
+            "artifact": "gallery-research/activity-part3.ndjson.gz"
+          }
+        },
+        "context_markdown_payload": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.sibylgallery.com/",
+            "artifact": "gallery-research/activity-part3.ndjson.gz"
+          }
+        },
+        "context_scrape_result": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.sibylgallery.com/",
+            "artifact": "gallery-research/activity-part3.ndjson.gz"
+          }
+        },
+        "curated_ledger_reference": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.sibylgallery.com/",
+            "artifact": "us-art-galleries-sources.csv"
+          }
+        }
+      },
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://www.sibylgallery.com/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "2e95895d915307a10352f79ef505b71bd685e6cd8405d937e1bc7482d76712f6",
+      "entry_url": "https://www.poriartmuseum.fi/en/",
+      "hostname": "www.poriartmuseum.fi",
+      "institutions": [
+        {
+          "id": "f839f740ecf0b70091b5cfb9e99abe2d8bdef2080351abb8d249d275d2686f41",
+          "kind": "museum",
+          "name": "Pori Art Museum",
+          "split": "holdout"
+        }
+      ],
+      "unqualified_references": {
+        "context_batch_item": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.poriartmuseum.fi/en/",
+            "artifact": "museum-research/eu-west/raw/batch-part-1.ndjson"
+          }
+        },
+        "context_markdown_payload": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.poriartmuseum.fi/en/",
+            "artifact": "museum-research/eu-west/raw/batch-part-1.ndjson"
+          }
+        },
+        "context_scrape_result": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.poriartmuseum.fi/en/",
+            "artifact": "museum-research/eu-west/raw/batch-part-1.ndjson"
+          }
+        },
+        "curated_ledger_reference": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.poriartmuseum.fi/en/",
+            "artifact": "art-museums-sources.csv"
+          }
+        },
+        "native_reader_excerpt": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.poriartmuseum.fi/en/",
+            "artifact": "museum-research/eu-west/raw/native-055.json"
+          }
+        }
+      },
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://www.poriartmuseum.fi/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "38ddf2d75a29b50d5f1d6f6d4eada4309b5d76e7e81a3c87b4da8eba59558805",
+      "entry_url": "https://matthewmarks.com/",
+      "hostname": "matthewmarks.com",
+      "institutions": [
+        {
+          "id": "905a2d75e75305206b6b9b6b6b93c8410e9ecba50351b0e27a678ef0b8d7e845",
+          "kind": "gallery",
+          "name": "Matthew Marks Gallery",
+          "split": "holdout"
+        }
+      ],
+      "unqualified_references": {
+        "context_markdown_payload": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://matthewmarks.com/",
+            "artifact": "gallery-research/activity-part5.ndjson.gz"
+          }
+        },
+        "context_scrape_result": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://matthewmarks.com/",
+            "artifact": "gallery-research/activity-part5.ndjson.gz"
+          }
+        },
+        "curated_ledger_reference": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://matthewmarks.com/",
+            "artifact": "us-art-galleries-sources.csv"
+          }
+        }
+      },
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://matthewmarks.com/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "4b75f2a701a1c6db4d9b4c53b6415533e2cef3d61b094aeb7cc859e9f185095d",
+      "entry_url": "https://www.perrotin.com/",
+      "hostname": "www.perrotin.com",
+      "institutions": [
+        {
+          "id": "917ddbe2d3be330fb3a3bf0bc5347a34c5ea585cb260e0732bffe1a99a24bf9f",
+          "kind": "gallery",
+          "name": "Perrotin",
+          "split": "holdout"
+        }
+      ],
+      "unqualified_references": {},
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://www.perrotin.com/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "4b76041f46a0b497ba3c79331106b3e84b274961cabfdfd12f018904c0ed12a4",
+      "entry_url": "https://www.icp.org/",
+      "hostname": "www.icp.org",
+      "institutions": [
+        {
+          "id": "9b3042e003dfa86849254b0987986dcad0948141bbd376635b3e2950864e806b",
+          "kind": "museum",
+          "name": "International Center of Photography",
+          "split": "holdout"
+        }
+      ],
+      "unqualified_references": {
+        "context_batch_item": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.icp.org/",
+            "artifact": "museum-research/us/raw/specialists-0.ndjson"
+          }
+        },
+        "context_markdown_payload": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.icp.org/",
+            "artifact": "museum-research/us/raw/specialists-0.ndjson"
+          }
+        },
+        "context_scrape_result": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.icp.org/",
+            "artifact": "museum-research/us/raw/specialists-0.ndjson"
+          }
+        },
+        "curated_ledger_reference": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.icp.org/",
+            "artifact": "art-museums-sources.csv"
+          }
+        }
+      },
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://www.icp.org/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "6374e31f368231e0a24e60c5d1d778634cd492000df57c5e610ae6b84870eea9",
+      "entry_url": "https://www.heythereprojects.com/",
+      "hostname": "www.heythereprojects.com",
+      "institutions": [
+        {
+          "id": "6ad113a00025abc01730e30a06e688363fd1d5bd69b854c24cafcf17a65ae782",
+          "kind": "gallery",
+          "name": "HeyThereProjects",
+          "split": "holdout"
+        }
+      ],
+      "unqualified_references": {
+        "context_batch_item": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.heythereprojects.com/",
+            "artifact": "gallery-research/activity-part1.ndjson.gz"
+          }
+        },
+        "context_markdown_payload": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.heythereprojects.com/",
+            "artifact": "gallery-research/activity-part1.ndjson.gz"
+          }
+        },
+        "context_scrape_result": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.heythereprojects.com/",
+            "artifact": "gallery-research/activity-part1.ndjson.gz"
+          }
+        },
+        "curated_ledger_reference": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.heythereprojects.com/",
+            "artifact": "us-art-galleries-sources.csv"
+          }
+        }
+      },
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://www.heythereprojects.com/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "71578fac5d0683d4fdf6f261078fefdcc8418870887ff4672347c250339c5dc1",
+      "entry_url": "https://www.natsoulas.com/",
+      "hostname": "www.natsoulas.com",
+      "institutions": [
+        {
+          "id": "4f88f3fb8ac9e22e62b57d617d906a3b3b40bf74da4091d76bc82ba97526ea3e",
+          "kind": "gallery",
+          "name": "John Natsoulas Gallery",
+          "split": "holdout"
+        }
+      ],
+      "unqualified_references": {
+        "context_batch_item": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.natsoulas.com/",
+            "artifact": "gallery-research/northwest-evidence.json"
+          }
+        }
+      },
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://www.natsoulas.com/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "869acc4236c63febc5a1aaf9fb4f2e6d337914063a635a4069ccb309150c0867",
+      "entry_url": "https://americanart.si.edu/",
+      "hostname": "americanart.si.edu",
+      "institutions": [
+        {
+          "id": "fbcebc3efc133d1e19a2fdf567b6272fa3826a604d755deced23f5d638a8d92b",
+          "kind": "museum",
+          "name": "Smithsonian American Art Museum",
+          "split": "holdout"
+        }
+      ],
+      "unqualified_references": {
+        "context_batch_item": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://americanart.si.edu/",
+            "artifact": "museum-research/us/raw/primary-3.ndjson"
+          }
+        },
+        "context_markdown_payload": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://americanart.si.edu/",
+            "artifact": "museum-research/us/raw/primary-3.ndjson"
+          }
+        },
+        "context_scrape_result": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://americanart.si.edu/",
+            "artifact": "museum-research/us/raw/primary-3.ndjson"
+          }
+        },
+        "curated_ledger_reference": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://americanart.si.edu/",
+            "artifact": "art-museums-sources.csv"
+          }
+        }
+      },
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://americanart.si.edu/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "88890837b015dbfedfafce5f45611f2d3c4d51ea3a5092b0466c3f3755d8e109",
+      "entry_url": "https://www.urbanartsgallery.org/",
+      "hostname": "www.urbanartsgallery.org",
+      "institutions": [
+        {
+          "id": "9edb9c26b6d35a4b2825683d30a2c56f14e7798e6b7bcec7befbe0144ee14fc0",
+          "kind": "gallery",
+          "name": "Urban Arts Gallery",
+          "split": "development"
+        }
+      ],
+      "unqualified_references": {
+        "curated_ledger_reference": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.urbanartsgallery.org/",
+            "artifact": "us-art-galleries-sources.csv"
+          }
+        }
+      },
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://www.urbanartsgallery.org/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "8f349552687762018b73e2d9d92d69a2d5f7704a30ff76b9fee734923accbba8",
+      "entry_url": "https://www.glasgowlife.org.uk/museums/venues/kelvingrove-art-gallery-and-museum",
+      "hostname": "www.glasgowlife.org.uk",
+      "institutions": [
+        {
+          "id": "a0c3457bf9aac4059a8d4a063a451261cebb205c4a3f5d881d4d90bce8372f87",
+          "kind": "museum",
+          "name": "Kelvingrove Art Gallery and Museum",
+          "split": "holdout"
+        }
+      ],
+      "unqualified_references": {
+        "context_batch_item": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.glasgowlife.org.uk/museums/venues/kelvingrove-art-gallery-and-museum",
+            "artifact": "museum-research/uk/priority-part0.ndjson.gz"
+          }
+        },
+        "context_markdown_payload": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.glasgowlife.org.uk/museums/venues/kelvingrove-art-gallery-and-museum",
+            "artifact": "museum-research/uk/priority-part0.ndjson.gz"
+          }
+        },
+        "context_scrape_result": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.glasgowlife.org.uk/museums/venues/kelvingrove-art-gallery-and-museum",
+            "artifact": "museum-research/uk/priority-part0.ndjson.gz"
+          }
+        },
+        "curated_ledger_reference": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.glasgowlife.org.uk/museums/venues/kelvingrove-art-gallery-and-museum",
+            "artifact": "art-museums-sources.csv"
+          }
+        }
+      },
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://www.glasgowlife.org.uk/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "9b9f14b8afd3c5a636df3503a75570c3663b9ce0f1304d59cea5d100d5ff384c",
+      "entry_url": "https://museumdd.be/en/",
+      "hostname": "museumdd.be",
+      "institutions": [
+        {
+          "id": "176f546fa3c959fdfa1943a643d1be88813cd12a4ff48f46c055cd89756e98cd",
+          "kind": "museum",
+          "name": "Museum Dhondt-Dhaenens",
+          "split": "development"
+        }
+      ],
+      "unqualified_references": {
+        "context_batch_item": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://museumdd.be/en/",
+            "artifact": "museum-research/eu-west/raw/batch-part-1.ndjson"
+          }
+        },
+        "context_markdown_payload": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://museumdd.be/en/",
+            "artifact": "museum-research/eu-west/raw/batch-part-1.ndjson"
+          }
+        },
+        "context_scrape_result": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://museumdd.be/en/",
+            "artifact": "museum-research/eu-west/raw/batch-part-1.ndjson"
+          }
+        },
+        "curated_ledger_reference": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://museumdd.be/en/",
+            "artifact": "art-museums-sources.csv"
+          }
+        },
+        "native_reader_excerpt": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://museumdd.be/en/",
+            "artifact": "museum-research/eu-west/raw/native-029.json"
+          }
+        }
+      },
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://museumdd.be/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "a2150dfe61d027ac14be9b93074ca52a199f69a6030989cb998732f1f5095ce7",
+      "entry_url": "https://sebastiangladstone.com/",
+      "hostname": "sebastiangladstone.com",
+      "institutions": [
+        {
+          "id": "adf331aa3fc65d712f8a9d579ebb4650ab31566c21bf837f3f3cd8bc1c2ee4f0",
+          "kind": "gallery",
+          "name": "Sebastian Gladstone",
+          "split": "holdout"
+        }
+      ],
+      "unqualified_references": {
+        "context_batch_item": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://sebastiangladstone.com/",
+            "artifact": "gallery-research/activity-part1.ndjson.gz"
+          }
+        },
+        "context_markdown_payload": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://sebastiangladstone.com/",
+            "artifact": "gallery-research/activity-part1.ndjson.gz"
+          }
+        },
+        "context_scrape_result": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://sebastiangladstone.com/",
+            "artifact": "gallery-research/activity-part1.ndjson.gz"
+          }
+        },
+        "curated_ledger_reference": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://sebastiangladstone.com/",
+            "artifact": "us-art-galleries-sources.csv"
+          }
+        }
+      },
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://sebastiangladstone.com/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "a691d4bab7a45da97fd04cde2340adf00a1ee455efa7ccfbbb0d6ab114b8f4c2",
+      "entry_url": "https://www.antonkerngallery.com/",
+      "hostname": "www.antonkerngallery.com",
+      "institutions": [
+        {
+          "id": "15f6181b8a9162b01a6f0def09cb255c42ef51bcc3611f2a78569432bb732d1d",
+          "kind": "gallery",
+          "name": "Anton Kern",
+          "split": "holdout"
+        }
+      ],
+      "unqualified_references": {},
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://www.antonkerngallery.com/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "a742e8989d59d10608bfb03e3c73d97b052230bcd1b730b71cfd9f52ba7022d4",
+      "entry_url": "https://accessgallery.org/",
+      "hostname": "accessgallery.org",
+      "institutions": [
+        {
+          "id": "b378a841e73b5a882e0722f14efd7285833effe68a7dbb1e9e7a4abe7bb09ef3",
+          "kind": "gallery",
+          "name": "Access Gallery",
+          "split": "holdout"
+        }
+      ],
+      "unqualified_references": {
+        "curated_ledger_reference": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://accessgallery.org/",
+            "artifact": "us-art-galleries-sources.csv"
+          }
+        }
+      },
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://accessgallery.org/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "a8e356fdf86e8e1d79643bdad4ffa4f5c86bd99442b91b800ef4fc88278d384f",
+      "entry_url": "https://uvafralinartmuseum.virginia.edu/",
+      "hostname": "uvafralinartmuseum.virginia.edu",
+      "institutions": [
+        {
+          "id": "df78ce146be25f8b811e6f9605a373f9d30ac48eeaa864d76db0a1ffc69a5cac",
+          "kind": "museum",
+          "name": "The Fralin Museum of Art at the University of Virginia",
+          "split": "development"
+        }
+      ],
+      "unqualified_references": {
+        "context_batch_item": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://uvafralinartmuseum.virginia.edu/",
+            "artifact": "museum-research/us/raw/primary-3.ndjson"
+          }
+        },
+        "context_markdown_payload": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://uvafralinartmuseum.virginia.edu/",
+            "artifact": "museum-research/us/raw/primary-3.ndjson"
+          }
+        },
+        "context_scrape_result": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://uvafralinartmuseum.virginia.edu/",
+            "artifact": "museum-research/us/raw/primary-3.ndjson"
+          }
+        },
+        "curated_ledger_reference": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://uvafralinartmuseum.virginia.edu/",
+            "artifact": "art-museums-sources.csv"
+          }
+        }
+      },
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://uvafralinartmuseum.virginia.edu/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "bef1a8ee2e8b6d70cf14a8e777bfbde984ca8e7dacaf542053bf3000b47f14ce",
+      "entry_url": "https://www.sheffieldmuseums.org.uk/visit-us/millennium-gallery/",
+      "hostname": "www.sheffieldmuseums.org.uk",
+      "institutions": [
+        {
+          "id": "4112e41e2bf10264c5a4cc6690a68894016fd735f07af0dbacfaf166bb807af0",
+          "kind": "museum",
+          "name": "Millennium Gallery",
+          "split": "holdout"
+        }
+      ],
+      "unqualified_references": {
+        "context_batch_item": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.sheffieldmuseums.org.uk/visit-us/millennium-gallery/",
+            "artifact": "museum-research/uk/additional-part0.ndjson.gz"
+          }
+        },
+        "context_markdown_payload": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.sheffieldmuseums.org.uk/visit-us/millennium-gallery/",
+            "artifact": "museum-research/uk/additional-part0.ndjson.gz"
+          }
+        },
+        "context_scrape_result": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.sheffieldmuseums.org.uk/visit-us/millennium-gallery/",
+            "artifact": "museum-research/uk/additional-part0.ndjson.gz"
+          }
+        },
+        "curated_ledger_reference": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.sheffieldmuseums.org.uk/visit-us/millennium-gallery/",
+            "artifact": "art-museums-sources.csv"
+          }
+        }
+      },
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://www.sheffieldmuseums.org.uk/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "c7fadc4fdfde3f66a3676484383a02221c8b519fbfccf762afa53f69c7db6492",
+      "entry_url": "https://www.museibologna.it/mambo/",
+      "hostname": "www.museibologna.it",
+      "institutions": [
+        {
+          "id": "a5306fd40f8f6dfd81501c26b1dee461ce25942e28be7bd75ddcdbd97b182361",
+          "kind": "museum",
+          "name": "MAMbo — Museum of Modern Art of Bologna",
+          "split": "holdout"
+        }
+      ],
+      "unqualified_references": {
+        "native_reader_excerpt": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.museibologna.it/mambo/",
+            "artifact": "museum-research/eu-south-east/raw/native-mambo-current.json"
+          }
+        }
+      },
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://www.museibologna.it/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "c8da6af184c653b184f0fbbb3c80db9205f4313bd0eee723764d9f8b53092dd4",
+      "entry_url": "https://www.museum-joanneum.at/en/neue-galerie-graz",
+      "hostname": "www.museum-joanneum.at",
+      "institutions": [
+        {
+          "id": "cbdafc4c0dd356627eb4fee244318703bcf47e17136670b4c672240086a73236",
+          "kind": "museum",
+          "name": "Neue Galerie Graz",
+          "split": "development"
+        }
+      ],
+      "unqualified_references": {
+        "context_batch_item": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.museum-joanneum.at/en/neue-galerie-graz",
+            "artifact": "museum-research/eu-west/raw/batch-part-0.ndjson"
+          }
+        },
+        "context_markdown_payload": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.museum-joanneum.at/en/neue-galerie-graz",
+            "artifact": "museum-research/eu-west/raw/batch-part-0.ndjson"
+          }
+        },
+        "context_scrape_result": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.museum-joanneum.at/en/neue-galerie-graz",
+            "artifact": "museum-research/eu-west/raw/batch-part-0.ndjson"
+          }
+        },
+        "curated_ledger_reference": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.museum-joanneum.at/en/neue-galerie-graz",
+            "artifact": "art-museums-sources.csv"
+          }
+        },
+        "native_reader_excerpt": {
+          "distinct_host_urls": 2,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://www.museum-joanneum.at/en/neue-galerie-graz",
+            "artifact": "museum-research/eu-west/raw/native-010.json"
+          }
+        }
+      },
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://www.museum-joanneum.at/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "ece3e3a601e202eeab666ae4a8242c7c63c018bb0b9bddb2e31ea8991fb68abe",
+      "entry_url": "https://turnerfineart.com/",
+      "hostname": "turnerfineart.com",
+      "institutions": [
+        {
+          "id": "d8d9e2b235d8b55e37572c062bc0ad8be5f71a16e3893fc0e6f98816efc2f2f3",
+          "kind": "gallery",
+          "name": "Turner Fine Art",
+          "split": "development"
+        }
+      ],
+      "unqualified_references": {},
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://turnerfineart.com/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    },
+    {
+      "source_id": "f8713779ccc7622572f688c92558979f94fe1c12fe726f06e0d1262b14233af7",
+      "entry_url": "https://geary.nyc/",
+      "hostname": "geary.nyc",
+      "institutions": [
+        {
+          "id": "6be35314035d291958c2b6ddc1017ebe9b35c9967a34b113e634eeacfb6086a0",
+          "kind": "gallery",
+          "name": "Geary",
+          "split": "development"
+        }
+      ],
+      "unqualified_references": {
+        "context_markdown_payload": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://geary.nyc/",
+            "artifact": "gallery-research/activity-part1.ndjson.gz"
+          }
+        },
+        "context_scrape_result": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://geary.nyc/",
+            "artifact": "gallery-research/activity-part1.ndjson.gz"
+          }
+        },
+        "curated_ledger_reference": {
+          "distinct_host_urls": 1,
+          "matching_entry_url": true,
+          "example": {
+            "url": "https://geary.nyc/",
+            "artifact": "us-art-galleries-sources.csv"
+          }
+        }
+      },
+      "verified_responses": 0,
+      "verified_entry": false,
+      "robots_url": "https://geary.nyc/robots.txt",
+      "verified_robots": false,
+      "verified_linked_responses": 0,
+      "review_status": "unreviewable",
+      "decision_status": "unresolved",
+      "verified_access_block": false
+    }
+  ]
+}
