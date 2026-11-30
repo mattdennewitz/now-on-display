@@ -36,7 +36,12 @@ def parse_html_selector(text: str, mime: str = "text/html") -> Selector:
     body_text_len = len(
         " ".join(html.xpath("//body//text()[not(ancestor::script or ancestor::style)]").getall()).split()
     )
-    severely_truncated = body_text_len < 15 and len(text) > 500
+    non_nav_words = len(
+        " ".join(
+            html.xpath("//body//text()[not(ancestor::script or ancestor::style or ancestor::nav or ancestor::footer)]").getall()
+        ).split()
+    )
+    severely_truncated = (body_text_len < 15 or non_nav_words < 15) and len(text) > 500
     if not nested_in_nav and not severely_truncated:
         return html
     # A malformed end tag can leave a main landmark under nav or truncate body
@@ -61,7 +66,7 @@ def parse_html_selector(text: str, mime: str = "text/html") -> Selector:
     repaired_len = len(
         " ".join(repaired.xpath("//body//text()[not(ancestor::script or ancestor::style) and not(ancestor::nav)]").getall()).split()
     )
-    if severely_truncated and repaired_len >= max(20, body_text_len * 2):
+    if severely_truncated and repaired_len >= max(20, min(body_text_len, non_nav_words) * 2):
         return repaired
     return html
 

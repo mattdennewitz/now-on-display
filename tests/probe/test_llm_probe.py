@@ -216,3 +216,162 @@ def test_openai_request_uses_4096_max_tokens_and_active_listing_prompt(monkeypat
     assert captured["payload"]["provider"] == {"require_parameters": True}
     assert "at most 15 items" in captured["payload"]["messages"][0]["content"]
     assert out["verified_claims"] == []
+
+
+def test_date_grounding_strips_placeholder_and_ungrounded_dates():
+    # 1. Undated negative-cue page where LLM guesses 2026-01-01..2026-12-31 must clear dates and fail negative cue guard.
+    html_archive = (
+        b"<html><body><main><h1>Venice Overview</h1>"
+        b"<p>Online viewing room highlights from the past exhibition series.</p>"
+        b"</main></body></html>"
+    )
+    out = llm_probe.probe_page(
+        "https://m.example/overview",
+        html_archive,
+        reference_date=date(2026, 11, 29),
+        requester=lambda _m, _model: {
+            "page_type": "exhibition_listing",
+            "is_editorial_or_essay": False,
+            "claims": [{
+                "subject": "Venice Overview",
+                "subject_type": "exhibition",
+                "assertion_type": "on_view",
+                "start_date": "2026-01-01",
+                "end_date": "2026-12-31",
+                "evidence_quote": "Online viewing room highlights from the past exhibition",
+                "source_url": "https://m.example/overview",
+            }],
+        },
+    )
+    assert out["verified_claims"] == []
+    assert out["rejected_claims"][0]["rejection_reason"] == "negative_cue_blocked"
+
+    # 2. Active exhibition where LLM hallucinated ungrounded 2029 year -> clears end_date to None, preserves claim.
+    html_no_year = (
+        b"<html><body><main><h1>Currently On View</h1>"
+        b"<p>The Blue Study is on display in Gallery 4.</p></main></body></html>"
+    )
+    out2 = llm_probe.probe_page(
+        "https://m.example/work",
+        html_no_year,
+        reference_date=date(2026, 11, 29),
+        requester=lambda _m, _model: {
+            "page_type": "object_detail",
+            "is_editorial_or_essay": False,
+            "claims": [{
+                "subject": "The Blue Study",
+                "subject_type": "artwork",
+                "assertion_type": "on_view",
+                "venue": "Gallery 4",
+                "start_date": "2026-01-01",
+                "end_date": "2029-12-31",
+                "evidence_quote": "The Blue Study is on display in Gallery 4",
+                "source_url": "https://m.example/work",
+            }],
+        },
+    )
+    assert len(out2["verified_claims"]) == 1
+    assert out2["verified_claims"][0]["start_date"] is None
+    assert out2["verified_claims"][0]["end_date"] is None
+
+    # 3. Genuine January 1 .. December 31 text in corpus IS preserved.
+    html_real_full_year = (
+        b"<html><body><main><h1>Annual Survey</h1>"
+        b"<p>Open January 1 to December 31, 2026 in the East Wing.</p></main></body></html>"
+    )
+    out3 = llm_probe.probe_page(
+        "https://m.example/annual",
+        html_real_full_year,
+        reference_date=date(2026, 11, 29),
+        requester=lambda _m, _model: {
+            "page_type": "exhibition_detail",
+            "is_editorial_or_essay": False,
+            "claims": [{
+                "subject": "Annual Survey",
+                "subject_type": "exhibition",
+                "assertion_type": "on_view",
+                "venue": "East Wing",
+                "start_date": "2026-01-01",
+                "end_date": "2026-12-31",
+                "evidence_quote": "Open January 1 to December 31, 2026 in the East Wing",
+                "source_url": "https://m.example/annual",
+            }],
+        },
+    )
+    assert out3["verified_claims"][0]["start_date"] == "2026-01-01"
+    assert out3["verified_claims"][0]["end_date"] == "2026-12-31"
+
+
+def test_run_compiled_wrapper_and_evaluate_wrapper_drift():
+    field_map = {
+        "title": "/body/main/article/h1",
+        "on_view_status": "/body/main/article/button[@role='status']",
+    }
+    sibling_good = (
+        b"<html><body><main><article>"
+        b"<h1>The Milkmaid</h1><button role='status'>On display in Room 2.2</button>"
+        b"</article></main></body></html>"
+    )
+    sibling_malformed = (
+        b"<html><body><nav><div><a href='/'>Home</a><div></nav>"
+        b"<main><article><h1>Night Watch</h1><button role='status'>Gallery 2.22</button></article></main>"
+        b"</div></body></html>"
+    )
+    sibling_empty = b"<html><body><div>Redesigned layout</div></body></html>"
+
+    r1 = llm_probe.run_compiled_wrapper(field_map, sibling_good)
+    r2 = llm_probe.run_compiled_wrapper(field_map, sibling_malformed)
+    assert r1["empty"] is False and r1["fields"]["title"] == "The Milkmaid"
+    assert r1["fields"]["on_view_status"] == "On display in Room 2.2"
+    assert r2["empty"] is False and r2["fields"]["title"] == "Night Watch"
+
+    healthy = llm_probe.evaluate_wrapper_drift([r1, r2], baseline_count=2)
+    assert healthy["quarantine"] is False
+
+    e = llm_probe.run_compiled_wrapper(field_map, sibling_empty)
+    drifted = llm_probe.evaluate_wrapper_drift([r1, e, e, e], baseline_count=10)
+    assert drifted["quarantine"] is True
+    assert set(drifted["reasons"]) == {"consecutive_empty_runs", "count_drop_exceeded"}
+
+
+def test_scoped_negative_cues_and_artwork_display_evidence_gate():
+    # Unrelated past-exhibition block on the same page must not block a clearly on-display card,
+    # while generic catalog/collection copy without display evidence is rejected.
+    html = (
+        b"<html><head><title>Bombardment Map - Museum</title></head><body><main>"
+        b"<p>This map was borrowed for a past exhibition called Remember Scarborough.</p>"
+        b"<h2>Powder Horn</h2>"
+        b"<p>This remarkable 18th century powder horn is currently on display at Scarborough Art Gallery.</p>"
+        b"<h2>Unrelated Archive Work</h2>"
+        b"<p>Large Dish with Bamboo and Vine Design Hizen ware in the City's collection.</p>"
+        b"</main></body></html>"
+    )
+    out = llm_probe.probe_page(
+        "https://m.example/object/bombardment-map",
+        html,
+        reference_date=date(2026, 11, 22),
+        requester=lambda _m, _model: {
+            "page_type": "object_detail",
+            "is_editorial_or_essay": False,
+            "claims": [
+                {
+                    "subject": "Powder Horn",
+                    "subject_type": "artwork",
+                    "assertion_type": "on_view",
+                    "venue": "Scarborough Art Gallery",
+                    "evidence_quote": "This remarkable 18th century powder horn is currently on display at Scarborough Art Gallery",
+                    "source_url": "https://m.example/object/bombardment-map",
+                },
+                {
+                    "subject": "Large Dish",
+                    "subject_type": "artwork",
+                    "assertion_type": "on_view",
+                    "venue": "City Collection",
+                    "evidence_quote": "Large Dish with Bamboo and Vine Design Hizen ware in the City's collection",
+                    "source_url": "https://m.example/object/bombardment-map",
+                },
+            ],
+        },
+    )
+    assert [c["subject"] for c in out["verified_claims"]] == ["Powder Horn"]
+    assert [r["rejection_reason"] for r in out["rejected_claims"]] == ["missing_artwork_display_evidence"]

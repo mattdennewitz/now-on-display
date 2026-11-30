@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 
+from .html_parse import parse_html_bytes
 from .template_align import slim_for_model
 from .urls import canonical_host_equivalent
 
@@ -34,6 +35,49 @@ _STRONG_NEGATIVE_CUES = frozenset({
     "virtual exhibition",
     "sold",
 })
+_STRONG_NEGATIVE_PATTERNS = tuple((
+    cue,
+    re.compile(r"\bsold\b(?!\s+out)" if cue == "sold" else rf"\b{re.escape(cue)}\b", re.I),
+) for cue in sorted(_STRONG_NEGATIVE_CUES))
+_HARD_NONPHYSICAL_CUES = frozenset({
+    "past exhibition",
+    "archived exhibition",
+    "exhibition archive",
+    "online viewing room",
+    "online only",
+    "online-only",
+    "virtual exhibition",
+})
+_ARTWORK_DISPLAY_EVIDENCE = re.compile(
+    r"\b(?:"
+    r"on\s+(?:public\s+)?(?:view|display)"
+    r"|currently\s+(?:on\s+)?(?:view|display|shown|exhibited|installed)"
+    r"|now\s+on\s+(?:view|display|show)"
+    r"|on\s+show"
+    r"|displayed"
+    r"|exhibited"
+    r"|installed"
+    r"|shown\s+here"
+    r"|on\s+loan"
+    r"|permanent\s+(?:exhibition|display)"
+    r"|gallery\s+[a-z0-9]"
+    r"|room\s+[a-z0-9]"
+    r"|chamber\b"
+    r"|exhibition\s+hall\b"
+    r"|floor\b"
+    r"|wing\b"
+    r"|pavilion\b"
+    r"|courtyard\b"
+    r"|atrium\b"
+    r"|entrance\b"
+    r")\b",
+    re.I,
+)
+_EXHIBITION_MEMBERSHIP_PROSE = re.compile(
+    r"\b(?:exhibition|display|featured|includes?|presents?|brings\s+together|highlights?|center(?:s|ing)\s+on|shown|loan|gallery|galleries|building|museum)\b",
+    re.I,
+)
+_EDITORIAL_PATH = re.compile(r"/(?:news|blog|articles?|stories|journal|essays?|podcasts?)/", re.I)
 _WRAPPER_TARGET_FIELDS = frozenset({
     "title",
     "artist",
@@ -47,10 +91,17 @@ _WRAPPER_TARGET_FIELDS = frozenset({
 _MAX_JSON_SNIPPET_CHARS = 4000
 _MIN_QUOTE_CHARS = 8
 _JSON_FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.DOTALL)
+_JAN_MARKERS = ("jan", "01-01", "1/1", "-01-01")
+_DEC_MARKERS = ("dec", "déc", "dez", "12-31", "12/31", "-12-31")
 
 
 def _norm_ws(text: str) -> str:
     return " ".join(text.split())
+
+
+def _date_is_grounded(dt: date, corpus: str, detected_dates: list[str]) -> bool:
+    year = str(dt.year)
+    return year in corpus or any(year in str(item) for item in detected_dates)
 
 
 def _resolve_endpoint(model: str | None, base_url: str | None, api_key: str | None) -> tuple[str, str, str]:
@@ -197,7 +248,12 @@ def verify_llm_output(
         raw_claims = []
 
     envelope = slim.get("context_envelope") or {}
-    context_cues = set(envelope.get("negative_control_cues") or []) & _STRONG_NEGATIVE_CUES
+    title_and_crumbs = " ".join([
+        envelope.get("title") or "",
+        " ".join(envelope.get("breadcrumbs") or []),
+    ])
+    blocks = slim.get("blocks") or []
+    is_editorial_url = bool(_EDITORIAL_PATH.search(url))
 
     verified: list[dict[str, Any]] = []
     rejected: list[dict[str, Any]] = []
@@ -255,6 +311,26 @@ def verify_llm_output(
             reject(item, "invalid_date")
             continue
 
+        detected_dates = envelope.get("detected_dates") or []
+        if start_dt is not None and not _date_is_grounded(start_dt, verification_corpus, detected_dates):
+            start_dt = None
+        if end_dt is not None and not _date_is_grounded(end_dt, verification_corpus, detected_dates):
+            end_dt = None
+        if (
+            start_dt is not None
+            and end_dt is not None
+            and start_dt.year == end_dt.year
+            and start_dt.month == 1
+            and start_dt.day == 1
+            and end_dt.month == 12
+            and end_dt.day == 31
+        ):
+            has_jan = any(tok in verification_corpus for tok in _JAN_MARKERS)
+            has_dec = any(tok in verification_corpus for tok in _DEC_MARKERS)
+            if not (has_jan and has_dec):
+                start_dt = None
+                end_dt = None
+
         raw_phys = item.get("physical")
         physical = (assertion_type != "online_only") if raw_phys is None else bool(raw_phys)
         if assertion_type in _POSITIVE_ASSERTIONS and physical:
@@ -267,10 +343,39 @@ def verify_llm_output(
             has_verified_active_range = (
                 start_dt is not None and end_dt is not None and start_dt <= reference_date <= end_dt
             )
-            quote_cues = {cue for cue in _STRONG_NEGATIVE_CUES if cue in norm_quote}
-            if (quote_cues or context_cues) and not has_verified_active_range:
+            matching_indices = [
+                idx for idx, blk in enumerate(blocks)
+                if norm_quote in _norm_ws(blk.get("text") or "").casefold()
+            ]
+            matching_texts = [blocks[idx].get("text") or "" for idx in matching_indices]
+            neighbor_headings = [
+                blocks[idx - 1].get("text") or ""
+                for idx in matching_indices
+                if idx > 0 and blocks[idx - 1].get("role") == "heading"
+            ]
+            quote_scope = " ".join([norm_quote, *matching_texts])
+            local_text = " ".join([quote_scope, title_and_crumbs])
+            hard_block = any(
+                pat.search(quote_scope) for cue, pat in _STRONG_NEGATIVE_PATTERNS if cue in _HARD_NONPHYSICAL_CUES
+            )
+            any_local_cue = any(pat.search(local_text) for _cue, pat in _STRONG_NEGATIVE_PATTERNS)
+            if hard_block or (any_local_cue and not has_verified_active_range):
                 reject(item, "negative_cue_blocked")
                 continue
+
+            if subject_type == "artwork":
+                evidence_scope = " ".join([quote_scope, *neighbor_headings])
+                has_explicit_display = bool(_ARTWORK_DISPLAY_EVIDENCE.search(evidence_scope))
+                has_prose_exhibition_link = (
+                    has_verified_active_range
+                    and not is_editorial_url
+                    and not is_editorial
+                    and bool(_EXHIBITION_MEMBERSHIP_PROSE.search(evidence_scope))
+                    and len(_norm_ws(quote_scope)) >= 45
+                )
+                if not (has_explicit_display or has_prose_exhibition_link):
+                    reject(item, "missing_artwork_display_evidence")
+                    continue
 
         verified.append({
             "subject": _norm_ws(subject),
@@ -329,9 +434,13 @@ def probe_page(
     system_msg = (
         "You extract physical art exhibition and artwork on-view claims from slimmed museum/gallery HTML.\n"
         "Return strict JSON with keys: page_type (string), is_editorial_or_essay (boolean), and claims (array).\n"
+        "Extract BOTH exhibition-level claims and explicitly named physical artwork claims (including works named inside "
+        "exhibition prose or related-work cards that explicitly state current physical display or gallery room location). "
+        "Always choose the verbatim quote that states the display status or room/gallery location (e.g. 'On display in 2.23', "
+        "'currently on display'), NOT bare image captions ('Artist, Title, Year, Medium') or generic 'in the collection' mentions.\n"
         "On exhibition listing pages, extract ONLY currently active physical exhibitions (at most 15 items). "
-        "For past/archived exhibition listings, editorial essays, or online-only rooms without active physical display, "
-        "return \"claims\": [] rather than enumerating historical entries.\n"
+        "For editorial essays, archived past exhibitions, online/virtual-only shows, podcasts, or catalog records without explicit "
+        "current display evidence, return \"claims\": []. Never invent start_date or end_date when not written (use null).\n"
         "Each claim requires: subject, subject_type (exhibition|artwork), "
         "assertion_type (on_view|exhibition|not_on_view|online_only), physical (bool), venue (string|null), "
         "start_date (YYYY-MM-DD|null), end_date (YYYY-MM-DD|null), evidence_quote (exact verbatim substring >= 8 chars), "
@@ -431,6 +540,92 @@ def induce_cluster_wrapper(
         "field_map": mapping,
         "rejected_fields": rejected_fields,
         "usage": usage,
+    }
+
+
+def _eval_xpath_nodes(sel: Any, xpath: str) -> list[Any]:
+    rel = f".{xpath}" if (xpath == "/body" or xpath.startswith("/body/")) else xpath
+    try:
+        return list(sel.xpath(rel))
+    except ValueError:
+        return []
+
+
+def run_compiled_wrapper(
+    field_map: dict[str, str],
+    body: bytes,
+    content_type: str = "text/html",
+    *,
+    selector: Any = None,
+) -> dict[str, Any]:
+    """Execute a 1-shot induced field_map deterministically against one HTML page at $0."""
+    if selector is None:
+        _, _, sel = parse_html_bytes(body, content_type)
+    else:
+        sel = selector
+    if sel is None:
+        return {"fields": {}, "non_empty_count": 0, "total_fields": len(field_map), "empty": True}
+
+    extracted: dict[str, Any] = {}
+    non_empty = 0
+    for field, xpath in field_map.items():
+        if not isinstance(xpath, str) or not xpath.strip():
+            continue
+        nodes = _eval_xpath_nodes(sel, xpath)
+        if field == "record_container":
+            items = [
+                txt for el in nodes
+                if (txt := _norm_ws(" ".join(el.xpath(".//text()[not(ancestor::script or ancestor::style)]").getall())))
+            ]
+            extracted[field] = items
+            if items:
+                non_empty += 1
+        else:
+            val: str | None = None
+            for el in nodes:
+                txt = _norm_ws(" ".join(el.xpath(".//text()[not(ancestor::script or ancestor::style)]").getall()))
+                if txt:
+                    val = txt
+                    break
+            extracted[field] = val
+            if val is not None:
+                non_empty += 1
+
+    return {
+        "fields": extracted,
+        "non_empty_count": non_empty,
+        "total_fields": len(field_map),
+        "empty": non_empty == 0,
+    }
+
+
+def evaluate_wrapper_drift(
+    records: list[dict[str, Any]],
+    *,
+    baseline_count: int | None = None,
+    consecutive_empty_limit: int = 3,
+    drop_ratio_threshold: float = 0.80,
+) -> dict[str, Any]:
+    """Flag wrapper drift after consecutive empty runs or steep extraction-count drops."""
+    reasons: list[str] = []
+    non_empty_records = sum(1 for r in records if not r.get("empty", True))
+    if (
+        consecutive_empty_limit > 0
+        and len(records) >= consecutive_empty_limit
+        and all(r.get("empty", True) for r in records[-consecutive_empty_limit:])
+    ):
+        reasons.append("consecutive_empty_runs")
+    if (
+        baseline_count is not None
+        and baseline_count > 0
+        and non_empty_records < baseline_count * (1.0 - drop_ratio_threshold)
+    ):
+        reasons.append("count_drop_exceeded")
+    return {
+        "quarantine": bool(reasons),
+        "reasons": reasons,
+        "non_empty_records": non_empty_records,
+        "total_records": len(records),
     }
 
 

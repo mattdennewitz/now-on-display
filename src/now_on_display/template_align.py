@@ -35,11 +35,21 @@ _CATALOG_SIGNAL = re.compile(
     re.I,
 )
 _KV_LINE = re.compile(r"^([^:\n]{2,30}):\s+(.{1,120})$")
-_NEGATIVE_CUES = (
+_COOKIE_OR_MODAL = re.compile(
+    r"(?:cookie[-_]?law|cookiebot|cybotcookiebot|onetrust|gdpr[-_]?cookie|cc-banner|cky-consent)",
+    re.I,
+)
+_NEGATIVE_CUE_PATTERNS = tuple((
+    cue,
+    re.compile(
+        r"\bsold\b(?!\s+out)" if cue == "sold" else rf"\b{re.escape(cue)}\b",
+        re.I,
+    ),
+) for cue in (
     "past exhibition", "archived exhibition", "exhibition archive", "ended", "upcoming",
     "online viewing room", "online only", "online-only", "virtual exhibition",
     "for sale", "price on request", "sold", "loaned to", "comparison",
-)
+))
 _MINHASH_SEEDS = tuple(f"nod-dom-mh-{i:02d}".encode() for i in range(32))
 _MAX_SKELETON_PATHS = 500
 _MAX_SLIM_BLOCKS = 80
@@ -601,10 +611,15 @@ def slim_for_model(
             tag = _tag(el)
             if tag in _SKIP_TAGS or tag in _CHROME_TAGS or _in_chrome(el):
                 continue
-            cur = el.getparent()
+            cur = el
             skip = False
             while cur is not None and isinstance(cur.tag, str):
-                if _tag(cur) in _SKIP_TAGS:
+                if (
+                    _tag(cur) in _SKIP_TAGS
+                    or cur.attrib.get("aria-hidden") == "true"
+                    or "hidden" in cur.attrib
+                    or _COOKIE_OR_MODAL.search(f"{cur.attrib.get('id', '')} {cur.attrib.get('class', '')}")
+                ):
                     skip = True
                     break
                 cur = cur.getparent()
@@ -643,8 +658,7 @@ def slim_for_model(
             total_chars += len(txt[:800])
 
     joined_blocks = "\n".join(b["text"] for b in blocks)
-    lower_joined = joined_blocks.lower()
-    cues = [cue for cue in _NEGATIVE_CUES if cue in lower_joined]
+    cues = [cue for cue, pattern in _NEGATIVE_CUE_PATTERNS if pattern.search(joined_blocks)]
     dates = list(dict.fromkeys(_DATE_TOKEN.findall(joined_blocks)))[:10]
     content_hash = hashlib.sha256(joined_blocks.encode("utf-8")).hexdigest() if joined_blocks else ""
 

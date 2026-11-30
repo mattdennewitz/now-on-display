@@ -218,3 +218,35 @@ def test_dom_skeleton_and_slim_repair_malformed_nav_swallowing_main():
     slim = slim_for_model("https://g.example/show", malformed)
     assert any("Solstice Exhibition" in b["text"] for b in slim["blocks"])
     assert any("Room 3" in b["text"] for b in slim["blocks"])
+
+
+def test_word_boundary_negative_cues_and_cookie_banner_skipping():
+    html = (
+        b"<html><head><title>Summer Show</title></head><body>"
+        b"<div id='cookie-law-info-bar'><p>viewed_cookie_policy strictly necessary cookies</p></div>"
+        b"<main><h1>Chambres d'Amis</h1>"
+        b"<p>The exhibition was extended through December 2026.</p>"
+        b"<p>Walking tour tickets: SOLD OUT.</p></main>"
+        b"</body></html>"
+    )
+    slim = slim_for_model("https://m.example/show", html)
+    # Cookie banner text excluded; 'extended' and 'SOLD OUT' must not false-trigger negative cues.
+    assert not any("viewed_cookie_policy" in b["text"] for b in slim["blocks"])
+    assert slim["context_envelope"]["negative_control_cues"] == []
+
+
+def test_parse_html_selector_repairs_nav_swallowing_main_with_zero_non_nav_words():
+    # Even when a modal <main aria-hidden="true"> is filtered by NON_CONTENT, nav swallowing
+    # the primary article leaves <15 non-nav words and triggers html5lib repair cleanly.
+    nav_words = " ".join(f"<a href='/p{i}'>Link{i}</a>" for i in range(25))
+    filler_modal = "<main aria-hidden='true' class='modal__content'><p>Modal text</p></main>"
+    raw = (
+        f"<html><body><nav><div>{nav_words}<div></nav>"
+        f"{filler_modal}<article role='main'><h1>Transition</h1>"
+        f"<p>On View Nov 6, 2026 - Jan 16, 2027 at 508 West 25th Street, "
+        + ("installation art sculptural work gallery exhibition " * 3)
+        + "</p></article></div></body></html>"
+    ).encode()
+    slim = slim_for_model("https://g.example/transition", raw)
+    assert any("Transition" in b["text"] for b in slim["blocks"])
+    assert any("508 West 25th Street" in b["text"] for b in slim["blocks"])
