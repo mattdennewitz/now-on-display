@@ -175,6 +175,7 @@ class CaptureLedger:
             headers=headers, sha256=digest, body_path=f"bodies/{digest}" if digest else None,
             bytes=len(body) if body is not None else 0, elapsed_ms=result.elapsed_ms,
             decoded_bytes_read=decoded_bytes,
+            truncated=bool(getattr(result, "truncated", False)),
             provenance="direct_public_capture",
         )
         if body is not None:

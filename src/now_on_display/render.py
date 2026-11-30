@@ -42,11 +42,11 @@ def markdown(report):
         lines.extend(["No arm was executed. Missing capture coverage is not evidence that no useful pages exist.", ""])
     else:
         lines.extend(["## Matched arms", ""])
+        arm_order = [p for p in ALL_POLICIES if p in report["arms"]] + [
+            p for p in report["arms"] if p not in ALL_POLICIES
+        ]
         for split in SPLITS:
             lines.extend([f"### {split.title()}", ""])
-            arm_order = [p for p in ALL_POLICIES if p in report["arms"]] + [
-                p for p in report["arms"] if p not in ALL_POLICIES
-            ]
             arms = [(policy, report["arms"][policy]["by_split"][split]) for policy in arm_order]
             metrics = (
                 ("Reviewed useful pages", lambda row: row["reviewed_useful_pages"]),
@@ -58,7 +58,12 @@ def markdown(report):
                 ("Inverted on-view facets found", lambda row: (row.get("recon_summary") or {}).get("inverted_facets_found")),
                 ("Wrapper-inducible HTML families", lambda row: (row.get("recon_summary") or {}).get("wrapper_inducible_families")),
                 ("Sources with embedded JSON", lambda row: (row.get("recon_summary") or {}).get("sources_with_embedded_json")),
-                ("Sources with access/render barriers", lambda row: sum(((row.get("recon_summary") or {}).get("sources_with_barriers") or {}).values())),
+                (
+                    "Sources with access/render barriers",
+                    lambda row: (row.get("recon_summary") or {}).get("sources_with_any_barrier")
+                    if (row.get("recon_summary") or {}).get("sources_with_any_barrier") is not None
+                    else sum(((row.get("recon_summary") or {}).get("sources_with_barriers") or {}).values()),
+                ),
                 ("Archive misses", lambda row: row["archive_misses"]),
                 ("Access/budget denials", lambda row: sum(row["access_or_budget_denials"].values())),
                 ("Supported positive display assertions", lambda row: row["supported_positive_assertions"]),
@@ -78,7 +83,7 @@ def markdown(report):
         lines.extend(_table(("Arm", "Entry URL", "Status", "Stop reason", "Requests", "Bytes", "Claims", "Routes", "Unresolved"), (
             (policy, run["entry_url"], run["status"], run["stop_reason"], run["observed_cost"]["requests"],
              run["observed_cost"]["decoded_bytes"], len(run["claims"]), len(run["acquisition_routes"]),
-             len(run["unresolved"])) for policy, arm in report["arms"].items() for run in arm["strategies"]
+             len(run["unresolved"])) for policy in arm_order for run in report["arms"][policy]["strategies"]
         )))
         lines.extend(["### Reconnaissance & Crawl Readiness", ""])
         lines.extend(_table(
@@ -93,8 +98,8 @@ def markdown(report):
                     ", ".join(sorted(((run.get("recon_dossier") or {}).get("access_profile", {}).get("barriers") or {}).keys())) or "none",
                     (run.get("recon_dossier") or {}).get("readiness_summary"),
                 )
-                for policy, arm in report["arms"].items()
-                for run in arm["strategies"]
+                for policy in arm_order
+                for run in report["arms"][policy]["strategies"]
             ),
         ))
         lines.extend(["JSON retains page outcomes, quotes, locators, attribution, routes, and recon dossiers. "

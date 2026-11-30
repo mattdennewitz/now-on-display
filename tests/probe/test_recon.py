@@ -141,3 +141,20 @@ def test_unquoted_link_header_parameters_do_not_crash():
     eps = {(ep["url"], ep["kind"]) for ep in res["discovered_endpoints"]}
     assert ("https://crystalbridges.example/wp-json/", "wp_json") in eps
     assert ("https://crystalbridges.example/feed/", "feed") in eps
+
+
+def test_recon_gating_for_contextual_facets_script_waf_and_soft_404():
+    visit_html = (
+        b"<html><head><title>404 Art Collection Page? No, Visit Guide</title></head><body><main>"
+        + b"<p>Museum visitor map and cafe guide. </p>" * 45
+        + b"<a href='/visit/map?floor=2'>Floor 2 Map</a>"
+        + b"<a href='/collection/search?room=204'>Room 204</a>"
+        + b"<script>var analytics = 'datadome challenge-platform';</script>"
+        + b"</main></body></html>"
+    )
+    res = analyze("https://museum.example/visit/map", 200, {"content-type": "text/html"}, visit_html)
+    facet_urls = {ep["url"] for ep in res["discovered_endpoints"] if ep["kind"] == "inverted_facet"}
+    assert "https://museum.example/visit/map?floor=2" not in facet_urls
+    assert "https://museum.example/collection/search?room=204" in facet_urls
+    assert res["access_state"] == "ok"
+    assert res["barrier_signals"] == []

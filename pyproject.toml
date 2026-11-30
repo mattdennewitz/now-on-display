@@ -15,11 +15,11 @@ dependencies = [
     "protego>=0.4,<1",
     "httpx[http2]>=0.28,<1",
     "brotli>=1.1,<2",
-    "firecrawl>=4.59,<5",
 ]
 
 [project.optional-dependencies]
 test = ["pytest>=8,<10"]
+extract = ["firecrawl>=4.59,<5"]
 
 [project.scripts]
 nod-probe = "now_on_display.cli:main"

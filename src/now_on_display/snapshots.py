@@ -6,13 +6,7 @@ import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-_RESPONSE_HEADERS = frozenset({
-    "content-type",
-    "etag",
-    "last-modified",
-    "location",
-    "retry-after",
-})
+from .archive import SAFE_HEADERS
 
 
 def selected_headers(headers: Mapping[str, str] | None) -> dict[str, str]:
@@ -21,7 +15,7 @@ def selected_headers(headers: Mapping[str, str] | None) -> dict[str, str]:
     selected = {}
     for name, value in headers.items():
         lowered = name.lower()
-        if lowered in _RESPONSE_HEADERS:
+        if lowered in SAFE_HEADERS:
             selected[lowered] = value
     return selected
 

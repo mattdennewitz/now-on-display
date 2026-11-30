@@ -250,3 +250,45 @@ def test_parse_html_selector_repairs_nav_swallowing_main_with_zero_non_nav_words
     slim = slim_for_model("https://g.example/transition", raw)
     assert any("Transition" in b["text"] for b in slim["blocks"])
     assert any("508 West 25th Street" in b["text"] for b in slim["blocks"])
+
+
+def test_template_align_content_header_sibling_dl_and_atomic_slim():
+    from now_on_display.llm_probe import run_compiled_wrapper
+
+    p1 = (
+        b"<html><body><nav><a href='/'>Home</a></nav>"
+        b"<main><article><header><h1>Work Alpha</h1></header>"
+        b"<p>Exhibition text with <span class='hi'>highlighted</span> phrase (ISBN-13).</p>"
+        b"<dl><dt>Dates</dt><dd>Jan 10 - Mar 15</dd><dt>Room</dt><dd>Gallery 3</dd></dl>"
+        b"<aside><p>Note: <span>Status: On View</span></p></aside>"
+        b"</article></main><nav><button>Menu</button></nav></body></html>"
+    )
+    p2 = (
+        b"<html><body><nav><a href='/'>Home</a></nav>"
+        b"<main><article><header><h1>Work Beta</h1></header>"
+        b"<p>Another text without accession ids (COVID-19 notice).</p>"
+        b"<dl><dt>Dates</dt><dd>Apr 1 - Jun 30</dd><dt>Room</dt><dd>Gallery 7</dd></dl>"
+        b"<aside><p>Note: <span>Status: In Storage</span></p></aside>"
+        b"</article></main><nav><button>Menu</button></nav></body></html>"
+    )
+    skel = dom_skeleton(p1)
+    assert skel["dom_geometry"]["catalog_metadata_signals"] == 0
+    assert skel["dom_geometry"]["kv_pair_count"] == 3
+
+    aligned = align_cluster([("https://m.example/w1", p1, "text/html"), ("https://m.example/w2", p2, "text/html")])
+    slot_xpaths = {s["label"]: s["xpath"] for s in aligned["variable_slots"]}
+    assert "dt[normalize-space()='Dates']/following-sibling::dd[1]" in slot_xpaths["Dates"]
+    assert "dt[normalize-space()='Room']/following-sibling::dd[1]" in slot_xpaths["Room"]
+    assert not any(s["slot_kind"] == "status_widget" and s["samples"] == ["Menu"] for s in aligned["variable_slots"])
+
+    res = run_compiled_wrapper({"dates": slot_xpaths["Dates"], "room": slot_xpaths["Room"]}, p2)
+    assert res["fields"]["dates"] == "Apr 1 - Jun 30"
+    assert res["fields"]["room"] == "Gallery 7"
+
+    slim = slim_for_model("https://m.example/w1", p1, boilerplate_xpaths=aligned["boilerplate_xpaths"])
+    texts = [b["text"] for b in slim["blocks"]]
+    assert "Work Alpha" in texts
+    assert "highlighted" not in texts
+    assert all("section_heading" in b for b in slim["blocks"])
+    date_block = next(b for b in slim["blocks"] if "Jan 10 - Mar 15" in b["text"])
+    assert date_block["section_heading"] == "Work Alpha"

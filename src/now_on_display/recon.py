@@ -18,6 +18,8 @@ _MAX_ENDPOINTS = 25
 _MAX_WALK_NODES = 1500
 _MAX_WALK_DEPTH = 7
 
+_SCRIPT_ONLY_WAF = frozenset({"cloudflare_challenge_platform", "datadome_challenge"})
+
 _WAF_MARKERS = (
     ("cf-browser-verification", "cloudflare_browser_verification"),
     ("challenge-platform", "cloudflare_challenge_platform"),
@@ -65,10 +67,26 @@ _FORM_SIGNAL_PARAMS = re.compile(
     r"(?:on_?view|on_?display|display|gallery|room|venue|exhibition|artwork|object|artist|collection|q|query|search|page|offset|limit|filter|status)",
     re.I,
 )
-_INVERTED_FACET_PARAMS = re.compile(
-    r"^(?:is_)?(?:on_?view|on_?display|currently_?on_?view|display_?status|in_?gallery|gallery_?location|room|floor|wing)$",
+_FACET_ALWAYS = re.compile(
+    r"^(?:is_)?(?:on_?view|on_?display|currently_?on_?view|display_?status|in_?gallery|gallery_?location)$",
     re.I,
 )
+_FACET_CONTEXTUAL = re.compile(r"^(?:room|floor|wing)$", re.I)
+_FACET_PATH_HINTS = re.compile(
+    r"(?:collection|object|artwork|artworks|work|works|search|archive|catalog|exhibition)",
+    re.I,
+)
+INVERTED_FACET_PARAMS = _FACET_ALWAYS
+_INVERTED_FACET_PARAMS = _FACET_ALWAYS
+
+
+def is_inverted_facet_param(name: str, url: str) -> bool:
+    """Match explicit on-view params anywhere, or architectural facets on collection/exhibition paths."""
+    if _FACET_ALWAYS.match(name):
+        return True
+    if _FACET_CONTEXTUAL.match(name):
+        return bool(_FACET_PATH_HINTS.search(urlsplit(url).path))
+    return False
 
 _LINK_HEADER_ITEM = re.compile(r"<([^>]+)>\s*((?:;\s*[^,]+)*)")
 _LINK_PARAM = re.compile(r";\s*([a-zA-Z0-9_-]+)\s*=\s*(?:\"([^\"]*)\"|([^;\s,]+))")
@@ -447,7 +465,7 @@ def analyze(
             name.strip() for name in form.xpath(".//input[@name]/@name | .//select[@name]/@name").getall()
             if name.strip()
         ]
-        if any(_INVERTED_FACET_PARAMS.match(p) for p in params):
+        if any(is_inverted_facet_param(p, target) for p in params):
             add_endpoint(target, "inverted_facet", "form_action", params=params[:12])
             add_signal("inverted_facet")
         if any(_FORM_SIGNAL_PARAMS.search(p) for p in params):
@@ -462,7 +480,7 @@ def analyze(
         if not target or origin(target) != origin(url):
             continue
         q_names = [k for k, _ in parse_qsl(urlsplit(target).query, keep_blank_values=True)]
-        if any(_INVERTED_FACET_PARAMS.match(k) for k in q_names):
+        if any(is_inverted_facet_param(k, target) for k in q_names):
             add_endpoint(target, "inverted_facet", "html_query_facet", params=q_names[:12])
             add_signal("inverted_facet")
 
@@ -474,7 +492,9 @@ def analyze(
     has_module_scripts = bool(sel.xpath("//script[@type='module' or @src]"))
 
     for needle, label in _WAF_MARKERS:
-        if needle in lower_text or needle in lower_visible:
+        if needle in lower_visible or (
+            needle in lower_text and (label not in _SCRIPT_ONLY_WAF or visible_chars < 400)
+        ):
             barrier_signals.append(label)
 
     access_state = "ok"
@@ -491,7 +511,9 @@ def analyze(
     elif visible_chars < 600 and _LOGIN_WALL_TEXT.search(lower_visible):
         access_state = "login_or_consent_wall"
         barrier_signals.append("login_or_consent_prompt")
-    elif _SOFT_404_TITLE.search(title_text) or (len(h1_texts) == 1 and _SOFT_404_TITLE.search(h1_texts[0]) and visible_chars < 1200):
+    elif visible_chars < 1200 and (
+        _SOFT_404_TITLE.search(title_text) or (len(h1_texts) == 1 and _SOFT_404_TITLE.search(h1_texts[0]))
+    ):
         access_state = "soft_404"
         barrier_signals.append("soft_404_heading_or_title")
     elif visible_chars < 500 and _PLACEHOLDER_TEXT.search(lower_visible):

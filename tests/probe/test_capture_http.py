@@ -402,3 +402,50 @@ def test_body_accumulator_truncates_when_first_chunk_exceeds_wire_limit():
     raw, truncated = acc.finish(incomplete=True)
     assert truncated is True
     assert raw == huge_chunk[:32]
+
+
+def test_decode_html_sanitizes_control_chars_and_snapshots_retain_multi_value_headers():
+    from now_on_display.archive import Capture
+    from now_on_display.html_parse import decode_html, parse_html_selector
+    from now_on_display.snapshots import selected_headers
+
+    mime, text = decode_html(b"<html><body><p>A\x00B\x07C\x0bD\nE</p></body></html>", "text/html")
+    assert mime == "text/html"
+    assert "\x00" not in text and "\x07" not in text and "\x0b" not in text
+    assert "\n" in text
+    sel = parse_html_selector(text)
+    assert "A" in " ".join(sel.xpath("//p/text()").getall())
+
+    kept = selected_headers({
+        "Content-Type": "text/html",
+        "Link": '</wp-json/>; rel="https://api.w.org/"',
+        "Cache-Control": "public, max-age=60",
+        "X-Generator": "WordPress 6.5",
+        "Set-Cookie": "secret=1",
+    })
+    assert "link" in kept and "cache-control" in kept and "x-generator" in kept
+    assert "set-cookie" not in kept
+
+    cap = Capture(
+        url="https://m.example/",
+        captured_at="2026-11-29T00:00:00+00:00",
+        status=200,
+        headers=kept,
+        sha256="a" * 64,
+        body_path="bodies/" + "a" * 64,
+        bytes=10,
+        provenance="direct_public_capture",
+        truncated=True,
+    )
+    assert cap.model_dump()["truncated"] is True
+    cap_untrunc = Capture(
+        url="https://m.example/",
+        captured_at="2026-11-29T00:00:00+00:00",
+        status=200,
+        headers=kept,
+        sha256="a" * 64,
+        body_path="bodies/" + "a" * 64,
+        bytes=10,
+        provenance="direct_public_capture",
+    )
+    assert "truncated" not in cap_untrunc.model_dump()

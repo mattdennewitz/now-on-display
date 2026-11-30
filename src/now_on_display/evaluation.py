@@ -158,6 +158,7 @@ def _summary(runs, references, resolutions, queue):
     barrier_sources, endpoints_by_kind, readiness_counts = Counter(), Counter(), Counter()
     canonical_redirect_candidates = embedded_json_sources = endpoints_total = 0
     inverted_facets_found = wrapper_inducible_families = editorial_prose_families = dom_clusters_total = 0
+    sources_with_any_barrier = 0
     for run in runs:
         source_id = run["source_id"]
         reference = references.get(source_id)
@@ -180,9 +181,13 @@ def _summary(runs, references, resolutions, queue):
                 wrapper_inducible_families += 1
             elif reg == "freeform_prose":
                 editorial_prose_families += 1
+        has_barrier = False
         for barrier_name, b_count in (access_prof.get("barriers") or {}).items():
             if b_count:
                 barrier_sources[barrier_name] += 1
+                has_barrier = True
+        if has_barrier:
+            sources_with_any_barrier += 1
         eps = dossier.get("discovered_endpoints") or []
         endpoints_total += len(eps)
         for ep in eps:
@@ -246,6 +251,7 @@ def _summary(runs, references, resolutions, queue):
         "useful_pages_fetched_rate": round(stages["fetching"] / useful, 4) if useful else None,
         "recon_summary": {
             "sources_with_barriers": dict(barrier_sources),
+            "sources_with_any_barrier": sources_with_any_barrier,
             "canonical_redirect_candidates": canonical_redirect_candidates,
             "discovered_endpoints_total": endpoints_total,
             "endpoints_by_kind": dict(endpoints_by_kind),
@@ -329,6 +335,8 @@ def evaluate(archive: Archive, config, runs=None, reference: Reference | None = 
         reasons.append("recorded archive gaps can affect the holdout decision")
     if set(runs) != set(expected_policies):
         reasons.append("neither matched holdout result is available" if not runs else "a matched arm is missing")
+    elif "link-first" not in expected_policies:
+        reasons.append("baseline arm 'link-first' was not run in this comparison")
     if queue:
         reasons.append("new positive assertions await independent blind adjudication")
     eligible, losses, gains, challenger_comparisons = {}, [], [], {}

@@ -375,3 +375,122 @@ def test_scoped_negative_cues_and_artwork_display_evidence_gate():
     )
     assert [c["subject"] for c in out["verified_claims"]] == ["Powder Horn"]
     assert [r["rejection_reason"] for r in out["rejected_claims"]] == ["missing_artwork_display_evidence"]
+
+
+def test_llm_probe_subject_binding_date_order_editorial_gate_and_drift():
+    html = (
+        b"<html><head><title>Current Exhibitions | Museum</title></head><body><main>"
+        b"<h1>Current Exhibitions</h1>"
+        b"<p>Architecture of Light is currently on view in West Wing ('26) through 12/31.</p>"
+        b"</main></body></html>"
+    )
+    cache: dict = {}
+    res = llm_probe.probe_page(
+        "https://m.example/exhibitions",
+        html,
+        reference_date=date(2026, 11, 29),
+        cache=cache,
+        requester=lambda _m, _model: {
+            "page_type": "exhibition_listing",
+            "is_editorial_or_essay": False,
+            "claims": [
+                {
+                    "subject": "Current Exhibitions",
+                    "subject_type": "exhibition",
+                    "assertion_type": "on_view",
+                    "evidence_quote": "Current Exhibitions",
+                    "source_url": "https://m.example/exhibitions",
+                },
+                {
+                    "subject": "Hallucinated Painting",
+                    "subject_type": "artwork",
+                    "assertion_type": "on_view",
+                    "evidence_quote": "Architecture of Light is currently on view in West Wing ('26)",
+                    "source_url": "https://m.example/exhibitions",
+                },
+                {
+                    "subject": "Expired Show",
+                    "subject_type": "exhibition",
+                    "assertion_type": "on_view",
+                    "start_date": "1999-01-01",
+                    "end_date": "1999-05-01",
+                    "evidence_quote": "Architecture of Light is currently on view in West Wing ('26)",
+                    "source_url": "https://m.example/exhibitions",
+                },
+                {
+                    "subject": "Architecture of Light",
+                    "subject_type": "exhibition",
+                    "assertion_type": "on_view",
+                    "venue": "West Wing",
+                    "start_date": "2026-01-01",
+                    "end_date": "2026-12-31",
+                    "evidence_quote": "Architecture of Light is currently on view in West Wing ('26)",
+                    "source_url": "https://m.example/exhibitions",
+                },
+                {
+                    "subject": "Architecture of Light",
+                    "subject_type": "exhibition",
+                    "assertion_type": "on_view",
+                    "venue": "West Wing",
+                    "evidence_quote": "Architecture of Light is currently on view in West Wing",
+                    "source_url": "https://m.example/exhibitions",
+                },
+            ],
+        },
+    )
+    # Deduplicated single verified exhibition claim; cache hit is deep-copied & key-isolated by ref_date/model.
+    assert len(res["verified_claims"]) == 1
+    assert res["verified_claims"][0]["subject"] == "Architecture of Light"
+    reasons = [r["rejection_reason"] for r in res["rejected_claims"]]
+    assert "subject_not_bound" in reasons
+
+    res2 = llm_probe.probe_page(
+        "https://m.example/exhibitions", html, reference_date=date(2026, 11, 29),
+        cache=cache, requester=lambda _m, _model: (_ for _ in ()).throw(AssertionError("should hit cache")),
+    )
+    assert res2["cache_hit"] is True
+    res2["verified_claims"][0]["subject"] = "mutated"
+    assert res["verified_claims"][0]["subject"] == "Architecture of Light"
+
+    # Different reference_date must NOT reuse previous date's cache entry.
+    calls = {"n": 0}
+
+    def _next_req(_m, _model):
+        calls["n"] += 1
+        return {"page_type": "exhibition_listing", "is_editorial_or_essay": False, "claims": []}
+
+    llm_probe.probe_page(
+        "https://m.example/exhibitions", html, reference_date=date(2027, 1, 5),
+        cache=cache, requester=_next_req,
+    )
+    assert calls["n"] == 1
+
+    # Editorial URL blocks exhibition claims.
+    ed = llm_probe.probe_page(
+        "https://m.example/news/review-of-light",
+        b"<html><body><main><p>Architecture of Light review from 2026-01-01 to 2026-12-31.</p></main></body></html>",
+        reference_date=date(2026, 11, 29),
+        requester=lambda _m, _model: {
+            "page_type": "article",
+            "is_editorial_or_essay": False,
+            "claims": [{
+                "subject": "Architecture of Light",
+                "subject_type": "exhibition",
+                "assertion_type": "exhibition",
+                "start_date": "2026-01-01",
+                "end_date": "2026-12-31",
+                "evidence_quote": "Architecture of Light review from 2026-01-01 to 2026-12-31",
+                "source_url": "https://m.example/news/review-of-light",
+            }],
+        },
+    )
+    assert ed["verified_claims"] == []
+    assert ed["rejected_claims"][0]["rejection_reason"] == "editorial_exhibition_blocked"
+
+    drift = llm_probe.evaluate_wrapper_drift(
+        [{"empty": False, "fields": {"title": "A", "status": None}}, {"empty": False, "fields": {"title": "B", "status": None}}],
+        baseline_fill_rate=1.0,
+        critical_fields=("status",),
+    )
+    assert drift["quarantine"] is True
+    assert "critical_field_empty" in drift["reasons"]

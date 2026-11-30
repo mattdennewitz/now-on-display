@@ -9,7 +9,6 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from firecrawl import Firecrawl, FirecrawlError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 MODEL = "upstage/solar-mini-4-5"
@@ -40,6 +39,13 @@ does not establish status; use null in those cases."""
 def _read_html(source: str) -> str:
     if not source.lower().startswith(("http://", "https://")):
         return Path(source).read_text(encoding="utf-8-sig")
+
+    try:
+        from firecrawl import Firecrawl, FirecrawlError
+    except ModuleNotFoundError as exc:
+        raise ValueError(
+            "install optional extra 'extract' (e.g. `pip install now-on-display[extract]`) to fetch URLs"
+        ) from exc
 
     api_key = os.environ.get("FIRECRAWL_API_KEY")
     if not api_key:

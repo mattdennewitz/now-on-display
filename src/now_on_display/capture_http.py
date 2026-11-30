@@ -71,17 +71,17 @@ _REAL_SSL_CONTEXT = ssl.SSLContext
 _CACHED_TLS_CONTEXT: ssl.SSLContext | None = None
 
 
-def _get_tls_context(*, alpn_h2: bool = False) -> ssl.SSLContext:
+def _get_tls_context(*, alpn_h2: bool = False, dedicated: bool = False) -> ssl.SSLContext:
     """Return a pooled TLS client context, respecting test monkeypatches of ssl.SSLContext."""
     global _CACHED_TLS_CONTEXT
     if ssl.SSLContext is not _REAL_SSL_CONTEXT:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.load_default_certs()
         return context
-    if alpn_h2:
+    if dedicated or alpn_h2:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.load_default_certs()
-        if _HAS_H2:
+        if alpn_h2 and _HAS_H2:
             context.set_alpn_protocols(["h2", "http/1.1"])
         return context
     if _CACHED_TLS_CONTEXT is None:
@@ -174,9 +174,12 @@ def _connect(family, sockaddr, host, tls, deadline):
 def _connect_any(endpoints: list[tuple[int, tuple]], host: str, tls: bool, deadline: float):
     """Connect to the primary validated address, falling back once on connect failure."""
     last_exc: BaseException | None = None
-    for family, sockaddr in endpoints[:2]:
+    has_fallback = len(endpoints) >= 2
+    for idx, (family, sockaddr) in enumerate(endpoints[:2]):
+        rem = _remaining(deadline)
+        ep_deadline = min(deadline, time.monotonic() + min(rem / 2.0, 5.0)) if (idx == 0 and has_fallback) else deadline
         try:
-            return _connect(family, sockaddr, host, tls, deadline)
+            return _connect(family, sockaddr, host, tls, ep_deadline)
         except (OSError, TimeoutError) as exc:
             last_exc = exc
             if time.monotonic() >= deadline:
@@ -367,7 +370,7 @@ class _BrotliDecoder:
             out = self._dec.process(bytes(data), output_buffer_limit=max(1, max_length))
         except brotli.error:
             raise _CaptureError(self.error_code) from None
-        if not self._dec.can_accept_more_data():
+        if not self._dec.can_accept_more_data() and len(out) < max_length:
             try:
                 extra = self._dec.process(b"", output_buffer_limit=1)
             except brotli.error:
@@ -518,23 +521,20 @@ def _body(response, headers, max_bytes, sitemap, deadline, meter, *, truncate_si
         raise _CaptureError("invalid_response_headers")
     if not acc.allow_truncate and response.length is not None and response.length > acc.wire_limit:
         raise _CaptureError("response_byte_limit")
-    while True:
-        _remaining(deadline)
-        wanted = acc.next_read_size()
-        if wanted is None:
-            break
-        chunk = response.read1(wanted)
-        if not chunk:
-            raw, truncated = acc.finish(incomplete=bool(response.length))
-            meter[0] = acc.decoded_bytes
-            return raw, truncated
-        stopped = acc.feed(chunk)
+    try:
+        while True:
+            _remaining(deadline)
+            wanted = acc.next_read_size()
+            if wanted is None:
+                break
+            chunk = response.read1(wanted)
+            if not chunk:
+                return acc.finish(incomplete=bool(response.length))
+            if acc.feed(chunk):
+                break
+        return acc.finish(incomplete=False)
+    finally:
         meter[0] = acc.decoded_bytes
-        if stopped:
-            break
-    raw, truncated = acc.finish(incomplete=False)
-    meter[0] = acc.decoded_bytes
-    return raw, truncated
 
 
 def fetch(url: str, *, user_agent: str, max_bytes: int, timeout: float, sitemap: bool,
@@ -607,6 +607,9 @@ def fetch(url: str, *, user_agent: str, max_bytes: int, timeout: float, sitemap:
                   body, meter[0], sent_monotonic, truncated)
 
 
+_DNS_LIMITER = anyio.CapacityLimiter(64)
+
+
 class _SafeAsyncNetworkBackend(httpcore.AsyncNetworkBackend):
     """Pin DNS to validated public endpoints with IPv6->IPv4 fallback before TCP connect."""
 
@@ -623,10 +626,13 @@ class _SafeAsyncNetworkBackend(httpcore.AsyncNetworkBackend):
         local_address: str | None = None,
         socket_options=None,
     ) -> httpcore.AsyncNetworkStream:
+        deadline = time.monotonic() + (float(timeout) if timeout is not None else 20.0)
         try:
-            with anyio.fail_after(timeout):
+            with anyio.fail_after(max(0.05, deadline - time.monotonic())):
                 answers = await anyio.to_thread.run_sync(
-                    lambda: socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
+                    lambda: socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP),
+                    abandon_on_cancel=True,
+                    limiter=_DNS_LIMITER,
                 )
         except TimeoutError:
             raise
@@ -634,10 +640,15 @@ class _SafeAsyncNetworkBackend(httpcore.AsyncNetworkBackend):
             raise _CaptureError("dns_failure") from None
         endpoints = _validate_dns_answers(answers, port)
         last_exc: BaseException | None = None
-        for _family, sockaddr in endpoints[:2]:
+        has_fallback = len(endpoints) >= 2
+        for idx, (_family, sockaddr) in enumerate(endpoints[:2]):
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise TimeoutError
+            attempt_timeout = min(rem / 2.0, 5.0) if (idx == 0 and has_fallback) else rem
             try:
                 return await self._inner.connect_tcp(
-                    sockaddr[0], port, timeout=timeout,
+                    sockaddr[0], port, timeout=max(0.05, attempt_timeout),
                     local_address=local_address, socket_options=socket_options,
                 )
             except (OSError, TimeoutError, httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
@@ -675,7 +686,7 @@ class AsyncCaptureClient:
         )
         if transport is None:
             transport = httpx.AsyncHTTPTransport(
-                verify=_get_tls_context(alpn_h2=use_h2),
+                verify=_get_tls_context(alpn_h2=use_h2, dedicated=True),
                 trust_env=False,
                 http1=True,
                 http2=use_h2,
@@ -735,45 +746,46 @@ class AsyncCaptureClient:
                 "Accept-Encoding": _ACCEPT_ENCODING,
             }
             sent_monotonic = time.monotonic()
-            async with self._client.stream("GET", url, headers=req_headers, timeout=effective_timeout) as response:
-                status = response.status_code
-                captured_at = datetime.now(UTC).isoformat()
-                pairs = [
-                    (k.decode("latin-1"), v.decode("latin-1"))
-                    for k, v in response.headers.raw
-                ]
-                headers, invalid = _headers_from_pairs(pairs)
-                if invalid:
-                    raise _CaptureError("invalid_response_headers")
-                if status is None or status < 200:
-                    raise _CaptureError("invalid_http_status")
-                if status == 206:
-                    raise _CaptureError("incomplete_response")
-                if 200 <= status < 300 and status != 204:
-                    acc = _BodyAccumulator(headers, max_bytes, sitemap, truncate_sitemap)
-                    cl_vals = [v for k, v in pairs if k.lower() == "content-length"]
-                    te_vals = [v for k, v in pairs if k.lower() == "transfer-encoding"]
-                    expected_len: int | None = None
-                    if cl_vals:
-                        if len(set(cl_vals)) != 1 or not cl_vals[0].strip().isascii() or not cl_vals[0].strip().isdigit():
-                            raise _CaptureError("invalid_response_headers")
-                        expected_len = int(cl_vals[0].strip())
-                    if te_vals and cl_vals:
+            with anyio.fail_after(effective_timeout):
+                async with self._client.stream("GET", url, headers=req_headers, timeout=effective_timeout) as response:
+                    status = response.status_code
+                    captured_at = datetime.now(UTC).isoformat()
+                    pairs = [
+                        (k.decode("latin-1"), v.decode("latin-1"))
+                        for k, v in response.headers.raw
+                    ]
+                    headers, invalid = _headers_from_pairs(pairs)
+                    if invalid:
                         raise _CaptureError("invalid_response_headers")
-                    if not acc.allow_truncate and expected_len is not None and expected_len > acc.wire_limit:
-                        raise _CaptureError("response_byte_limit")
-                    async for chunk in response.aiter_raw():
-                        if not chunk:
-                            continue
-                        if time.monotonic() - started > effective_timeout:
-                            raise TimeoutError
-                        stopped = acc.feed(chunk)
-                        decoded_read = acc.decoded_bytes
-                        if stopped:
-                            break
-                    incomplete = expected_len is not None and acc.wire_bytes < expected_len
-                    body, truncated = acc.finish(incomplete=incomplete)
-                    decoded_read = acc.decoded_bytes
+                    if status is None or status < 200:
+                        raise _CaptureError("invalid_http_status")
+                    if status == 206:
+                        raise _CaptureError("incomplete_response")
+                    if 200 <= status < 300 and status != 204:
+                        acc = _BodyAccumulator(headers, max_bytes, sitemap, truncate_sitemap)
+                        try:
+                            cl_vals = [v for k, v in pairs if k.lower() == "content-length"]
+                            te_vals = [v for k, v in pairs if k.lower() == "transfer-encoding"]
+                            expected_len: int | None = None
+                            if cl_vals:
+                                if len(set(cl_vals)) != 1 or not cl_vals[0].strip().isascii() or not cl_vals[0].strip().isdigit():
+                                    raise _CaptureError("invalid_response_headers")
+                                expected_len = int(cl_vals[0].strip())
+                            if te_vals and cl_vals:
+                                raise _CaptureError("invalid_response_headers")
+                            if not acc.allow_truncate and expected_len is not None and expected_len > acc.wire_limit:
+                                raise _CaptureError("response_byte_limit")
+                            async for chunk in response.aiter_raw():
+                                if not chunk:
+                                    continue
+                                if time.monotonic() - started > effective_timeout:
+                                    raise TimeoutError
+                                if acc.feed(chunk):
+                                    break
+                            incomplete = expected_len is not None and acc.wire_bytes < expected_len
+                            body, truncated = acc.finish(incomplete=incomplete)
+                        finally:
+                            decoded_read = acc.decoded_bytes
         except _CaptureError as exc:
             error = str(exc)
         except (TimeoutError, httpx.TimeoutException):
@@ -784,10 +796,14 @@ class AsyncCaptureClient:
             error = "incomplete_response" if status is not None else "invalid_http_response"
         except (httpx.ConnectError, httpx.NetworkError, OSError) as exc:
             cause = exc.__cause__
-            if isinstance(cause, _CaptureError):
-                error = str(cause)
-            elif isinstance(cause, ssl.SSLError):
-                error = "tls_failure"
+            while cause is not None:
+                if isinstance(cause, _CaptureError):
+                    error = str(cause)
+                    break
+                if isinstance(cause, ssl.SSLError):
+                    error = "tls_failure"
+                    break
+                cause = cause.__cause__
             else:
                 error = "incomplete_response" if status is not None else "transport_failure"
         return Result(
@@ -807,31 +823,44 @@ async def fetch_many(
     on_result: Callable[[str, Result], Awaitable[None] | None] | None = None,
 ) -> dict[str, Result]:
     """Bounded async capture helper with optional per-host pacing for multi-site sweeps."""
-    sem = asyncio.Semaphore(max(1, concurrency))
+    limit = max(1, concurrency)
+    sem = asyncio.Semaphore(limit)
     host_locks: dict[str, asyncio.Lock] = {}
     host_last_sent: dict[str, float] = {}
     results: dict[str, Result] = {}
+    queue: asyncio.Queue[str] = asyncio.Queue()
+    for u in urls:
+        queue.put_nowait(u)
+    if queue.empty():
+        return results
 
-    async with AsyncCaptureClient() as client:
-        async def _one(target: str) -> None:
-            host = urlsplit(target).hostname or ""
-            lock = host_locks.setdefault(host, asyncio.Lock())
-            async with sem:
+    async with AsyncCaptureClient(max_connections=max(100, limit)) as client:
+        async def _worker() -> None:
+            while True:
+                try:
+                    target = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    return
+                host = urlsplit(target).hostname or ""
                 if per_host_delay > 0 and host:
+                    lock = host_locks.setdefault(host, asyncio.Lock())
                     async with lock:
-                        now = time.monotonic()
-                        wait = per_host_delay - (now - host_last_sent.get(host, 0.0))
-                        if wait > 0:
-                            await asyncio.sleep(wait)
+                        last = host_last_sent.get(host)
+                        if last is not None:
+                            wait = per_host_delay - (time.monotonic() - last)
+                            if wait > 0:
+                                await asyncio.sleep(wait)
                         host_last_sent[host] = time.monotonic()
-                res = await client.fetch(target, user_agent=user_agent, max_bytes=max_bytes, timeout=timeout)
+                async with sem:
+                    res = await client.fetch(target, user_agent=user_agent, max_bytes=max_bytes, timeout=timeout)
                 results[target] = res
                 if on_result is not None:
                     maybe = on_result(target, res)
                     if asyncio.iscoroutine(maybe):
                         await maybe
 
+        worker_count = min(limit, queue.qsize())
         async with anyio.create_task_group() as tg:
-            for u in urls:
-                tg.start_soon(_one, u)
+            for _ in range(worker_count):
+                tg.start_soon(_worker)
     return results

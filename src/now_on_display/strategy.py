@@ -4,8 +4,10 @@ from collections import Counter, defaultdict
 from datetime import date
 import re
 import unicodedata
+from urllib.parse import parse_qsl, urlsplit
 
 from .discovery import url_topics
+from .recon import is_inverted_facet_param
 from .urls import origin
 
 _FOLD_CHARS = str.maketrans({"œ": "oe", "æ": "ae", "ß": "ss", "ø": "o", "ł": "l"})
@@ -15,7 +17,7 @@ _GENERIC_INSTITUTION_WORDS = frozenset({
     "art", "arts", "fine", "modern", "contemporary", "museum", "museums",
     "gallery", "galleries", "center", "centre", "foundation", "institute",
     "institution", "society", "collection", "collections", "national", "city",
-    "state", "university", "public", "kunsthalle", "museo", "musee", "museum",
+    "state", "university", "public", "kunsthalle", "museo", "musee",
 })
 
 
@@ -148,9 +150,18 @@ def _build_recon_dossier(result, routes, claims):
             kind = ep.get("kind")
             if not ep_url or not kind:
                 continue
-            is_verified = (ep_url in fetched_urls) or (
-                kind == "inverted_facet" and any(u.startswith(ep_url + "?") for u in fetched_urls)
-            )
+            if kind == "inverted_facet":
+                is_verified = any(
+                    (u == ep_url or u.startswith(ep_url + "?"))
+                    and (pages[u].get("recon") or {}).get("access_state") == "ok"
+                    and any(is_inverted_facet_param(k, u) for k, _ in parse_qsl(urlsplit(u).query, keep_blank_values=True))
+                    for u in fetched_urls
+                )
+            else:
+                is_verified = (
+                    ep_url in fetched_urls
+                    and (pages[ep_url].get("recon") or {}).get("access_state") in {"ok", "non_html_structured"}
+                )
             key = (ep_url, kind)
             if key not in endpoints_seen:
                 endpoints_seen[key] = {
@@ -166,6 +177,20 @@ def _build_recon_dossier(result, routes, claims):
     status = result.get("status")
     redirect_candidate = result.get("canonical_redirect_candidate")
     inverted_facets = [ep for ep in endpoints_seen.values() if ep.get("kind") == "inverted_facet"]
+    verified_facets = [ep for ep in inverted_facets if ep.get("verified")]
+    unverified_facets = [ep for ep in inverted_facets if not ep.get("verified")]
+    has_meaningful_embedded_json = dominant_render == "hydrated_json_in_html" or any(
+        e.get("source_kind") in {"__NEXT_DATA__", "__NUXT_DATA__", "inline_json"}
+        and (
+            bool(e.get("record_array_paths"))
+            or (
+                e.get("bytes", 0) >= 512
+                and bool(set(e.get("signal_groups", ())) & {"temporal", "location", "status"})
+            )
+        )
+        for p in pages.values()
+        for e in (p.get("recon") or {}).get("embedded_data", [])
+    )
     has_wrapper_inducible = any(
         (fam.get("template_alignment") or {}).get("template_regularity") in {"templated_slots", "repeated_records"}
         for fam in families.values()
@@ -177,11 +202,11 @@ def _build_recon_dossier(result, routes, claims):
     ]
     is_gallery = any(inst.get("kind") == "gallery" for inst in (result.get("institutions") or ()))
     has_exhibition_surface = any(
-        bool(url_topics(u) & {"exhibition", "current", "calendar", "visit"})
-        or ((p.get("recon") or {}).get("dom_geometry") or {}).get("date_density", 0) > 0
+        bool(url_topics(u) & {"exhibition", "visit"})
+        or ((p.get("recon") or {}).get("dom_geometry") or {}).get("date_density", 0) >= 1.0
         for u, p in pages.items()
         if p.get("fetched")
-    )
+    ) or any(c.get("positive_display_assertion") for c in claims)
     all_editorial_only = (
         bool(fetched_html_recons)
         and not is_gallery
@@ -199,32 +224,37 @@ def _build_recon_dossier(result, routes, claims):
     elif status == "blocked" and redirect_candidate:
         recommended_tier = "manual_review"
         readiness_summary = "canonical_redirect_needed"
-    elif barrier_counts.get("waf_or_bot_challenge") and not render_counts.get("direct_ssr_html") and not render_counts.get("direct_structured_api"):
+    elif (
+        barrier_counts.get("waf_or_bot_challenge")
+        and not render_counts.get("direct_ssr_html")
+        and not render_counts.get("direct_structured_api")
+        and not render_counts.get("hydrated_json_in_html")
+    ):
         recommended_tier = "blocked"
         readiness_summary = "blocked_waf"
     elif dominant_render == "direct_structured_api" or any(r["kind"] == "structured_feed" for r in routes):
         recommended_tier = "direct_http"
         readiness_summary = "direct_api_available"
-    elif inverted_facets:
+    elif verified_facets:
         recommended_tier = "direct_http"
         readiness_summary = "inverted_facet_available"
-    elif dominant_render == "hydrated_json_in_html" or any(
-        any(e["source_kind"] in {"__NEXT_DATA__", "__NUXT_DATA__", "inline_json"} for e in (p.get("recon") or {}).get("embedded_data", []))
-        for p in pages.values()
-    ):
-        recommended_tier = "direct_http"
-        readiness_summary = "embedded_json_available"
     elif dominant_render == "js_shell_requires_browser":
         recommended_tier = "needs_browser_probe"
         readiness_summary = "needs_browser_probe"
     elif any(c["positive_display_assertion"] for c in claims):
         recommended_tier = "direct_http"
         readiness_summary = "direct_ssr_ready"
+    elif has_meaningful_embedded_json:
+        recommended_tier = "direct_http"
+        readiness_summary = "embedded_json_available"
+    elif unverified_facets:
+        recommended_tier = "direct_http"
+        readiness_summary = "needs_facet_probe"
     elif has_wrapper_inducible:
         recommended_tier = "direct_http"
         readiness_summary = "wrapper_inducible_html"
     elif all_editorial_only and not endpoints_seen:
-        recommended_tier = "direct_http"
+        recommended_tier = "skip"
         readiness_summary = "reject_editorial_only"
     elif routes or (fetched_html_recons and (is_gallery or has_exhibition_surface)):
         recommended_tier = "direct_http"

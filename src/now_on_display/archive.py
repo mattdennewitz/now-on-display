@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 from .urls import canonical_url
 
@@ -67,6 +67,14 @@ class Capture(Record):
     provenance: str | dict = Field(min_length=1)
     elapsed_ms: int = Field(default=0, ge=0)
     decoded_bytes_read: int | None = Field(default=None, ge=0)
+    truncated: bool = False
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        data = handler(self)
+        if not self.truncated:
+            data.pop("truncated", None)
+        return data
 
     @field_validator("headers")
     @classmethod
@@ -159,6 +167,10 @@ class ArchivedResponse:
     @property
     def decoded_bytes_read(self):
         return self.capture.decoded_bytes_read if self.capture.decoded_bytes_read is not None else self.bytes
+
+    @property
+    def truncated(self):
+        return self.capture.truncated
 
     def read_body(self, limit: int) -> bytes:
         if self.bytes > limit:

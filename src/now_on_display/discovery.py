@@ -264,6 +264,8 @@ class _Links(HTMLParser):
             self.hidden = tag
         if tag in {"nav", "header"}:
             self.nav_depth += 1
+        elif tag in {"main", "article", "footer"}:
+            self.nav_depth = 0
         if tag not in {"a", "area", "link"} or self.hidden:
             return
         attributes = dict(attrs)
@@ -549,6 +551,12 @@ def cluster_families(candidates, listings, nav_urls=()):
         if exact_hit or section_hit:
             info["segs"] = ["{locale}", *info["segs"][1:]]
 
+    nav_prefixes: set[tuple[str, tuple[str, ...]]] = {
+        (info["origin"], tuple(info["segs"]))
+        for info in parsed.values()
+        if info["is_nav"] and info["segs"]
+    }
+
     # Top-down prefix-tree fanout collapsing across all path depths.
     max_depth = max((len(info["segs"]) for info in parsed.values()), default=0)
     for depth_idx in range(max_depth):
@@ -557,18 +565,38 @@ def cluster_families(candidates, listings, nav_urls=()):
             if len(info["segs"]) > depth_idx:
                 buckets[(info["origin"], tuple(info["segs"][:depth_idx]))].append((url, info))
         for _prefix, items in buckets.items():
-            # Count distinct non-placeholder segments at depth_idx that are not standalone nav roots.
-            distinct_non_nav = {
-                info["segs"][depth_idx]
-                for _url, info in items
-                if not info["segs"][depth_idx].startswith("{")
-                and not (info["is_nav"] and len(info["segs"]) == depth_idx + 1)
-            }
-            if len(distinct_non_nav) >= 3:
-                for _url, info in items:
-                    seg = info["segs"][depth_idx]
-                    if not seg.startswith("{") and not (info["is_nav"] and len(info["segs"]) == depth_idx + 1):
-                        info["segs"][depth_idx] = "{slug}"
+            # Protect root sections, post-locale sections, topic words, and nav hubs;
+            # apply a higher threshold to non-leaf directories so distinct site sections stay separate.
+            eligible_leaves: list[dict] = []
+            eligible_dirs: list[dict] = []
+            leaf_segs: set[str] = set()
+            dir_segs: set[str] = set()
+            for _url, info in items:
+                seg = info["segs"][depth_idx]
+                if seg.startswith("{"):
+                    continue
+                is_leaf = len(info["segs"]) == depth_idx + 1
+                prefix_key = (info["origin"], tuple(info["segs"][: depth_idx + 1]))
+                if (
+                    depth_idx == 0
+                    or (depth_idx == 1 and info["locale"] is not None)
+                    or bool(topics(seg))
+                    or prefix_key in nav_prefixes
+                    or (info["is_nav"] and is_leaf)
+                ):
+                    continue
+                if is_leaf:
+                    leaf_segs.add(seg)
+                    eligible_leaves.append(info)
+                else:
+                    dir_segs.add(seg)
+                    eligible_dirs.append(info)
+            if len(leaf_segs) >= 3:
+                for info in eligible_leaves:
+                    info["segs"][depth_idx] = "{slug}"
+            if len(dir_segs) >= 10:
+                for info in eligible_dirs:
+                    info["segs"][depth_idx] = "{slug}"
 
     # Re-evaluate leading locale merging after structural {slug} collapsing so
     # multilingual template families like /en/exhibitions/{slug} and /fr/exhibitions/{slug} unite.
@@ -645,7 +673,7 @@ def select_samples(source_id, groups, recognized, family_limit, samples_per_fami
 
 def select_adaptive_samples(
     source_id, groups, family_meta, recognized, nav_urls, api_urls, family_limit, samples_per_family,
-    *, contrastive_top_k: int = 3, contrastive_samples: int = 5,
+    *, contrastive_top_k: int = 3, contrastive_samples: int | None = None,
 ):
     """Rank families by structural signal & cardinality, reserve exploration, schedule round-robin."""
     def url_rank(url):
@@ -696,10 +724,10 @@ def select_adaptive_samples(
         selected_other.extend(other[len(selected_other): len(selected_other) + remaining])
     selected = selected_known + selected_other
 
-    # Contrastive sampling: allocate up to 5 samples on the top 2-3 high-priority families
-    # when configured depth allows (>= 3), and keep exploration/secondary families compact.
+    # Contrastive sampling: allocate extra samples on the top high-priority families only when
+    # explicitly requested via contrastive_samples, otherwise respect samples_per_family ceiling.
     per_family_cap: dict[str, int] = {}
-    if samples_per_family >= 3:
+    if samples_per_family >= 3 and contrastive_samples is not None:
         top_contrastive = {
             k for k in selected_known if len(members[k]) >= 2
         }
@@ -709,6 +737,13 @@ def select_adaptive_samples(
         low_cap = min(samples_per_family, 2)
         for key in selected:
             per_family_cap[key] = high_cap if key in top_set else low_cap
+    elif samples_per_family >= 3:
+        top_set = {
+            k for k in [k for k in selected_known if len(members[k]) >= 2][:contrastive_top_k]
+        }
+        low_cap = min(samples_per_family, 2)
+        for key in selected:
+            per_family_cap[key] = samples_per_family if key in top_set else low_cap
     else:
         for key in selected:
             per_family_cap[key] = samples_per_family

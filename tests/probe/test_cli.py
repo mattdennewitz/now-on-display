@@ -320,3 +320,28 @@ def test_cli_three_arm_replay_emits_decoupled_recon_metrics_and_markdown(tmp_pat
     assert "adaptive-recon" in md
     assert "### Reconnaissance & Crawl Readiness" in md
     assert "Useful pages discovered rate" in md
+
+
+def test_single_challenger_replay_is_inconclusive_without_link_first_baseline(tmp_path, invoke):
+    corpus = Corpus(tmp_path / "single-challenger")
+    origin = "https://museum.example"
+    _, institution_id, labels = corpus.source(origin, "Fixture Museum")
+    obj_a = origin + "/exhibitions/show-a"
+    corpus.response(origin + "/robots.txt", 404)
+    corpus.response(origin + "/", 200, f'<main><a href="{obj_a}">Show</a></main>')
+    corpus.response(origin + "/sitemap.xml", 404)
+    corpus.response(obj_a, 200, item_page("Work A", "Fixture Museum", "On view in Gallery 2"), content_type="application/ld+json")
+    labels.append({
+        "url": obj_a, "fields": ["identified_artworks"],
+        "claims": [{
+            "subject": "Work A", "institution_id": institution_id, "assertion_type": "on_view",
+            "venue": "Gallery 2", "quote": "On view in Gallery 2", "location": "/displayStatus", "physical": True,
+        }],
+    })
+    corpus.freeze()
+    report = json.loads(invoke(
+        "--state", tmp_path / "state", "replay", "--corpus", corpus.path, "--config", config(tmp_path),
+        "--policies", "adaptive-recon", code=3,
+    ).stdout)
+    assert report["decision"]["outcome"] == "inconclusive"
+    assert "baseline arm 'link-first' was not run in this comparison" in report["decision"]["reasons"]

@@ -603,7 +603,21 @@ def test_adaptive_recon_emits_template_alignment_and_reject_editorial_readiness(
     assert aligned["template_regularity"] == "templated_slots"
     assert not any("99 Museum Plaza" in sample for slot in aligned["variable_slots"] for sample in slot["samples"])
 
-    # 2. Inverted facet site -> inverted_facet_available.
+    # 2. Inverted facet site -> needs_facet_probe if unverified, inverted_facet_available once verified 200 ok.
+    inv_unverified = Corpus(tmp_path / "inverted-unverified")
+    inv_uhost = "https://facet-unverified.example"
+    inv_unverified.source(inv_uhost)
+    inv_unverified.response(inv_uhost + "/robots.txt", 404)
+    inv_unverified.response(inv_uhost + "/sitemap.xml", 404)
+    inv_unverified.response(
+        inv_uhost + "/", 200,
+        "<main><h1>Collection</h1><form action='/search' method='get'><input name='on_view' value='1'></form></main>",
+    )
+    inv_unverified.freeze()
+    with Store(tmp_path / "inv-unv-state") as store:
+        inv_unv_res, = _run(store, RecordingArchive(inv_unverified), "adaptive-recon")
+    assert inv_unv_res["recon_dossier"]["readiness_summary"] == "needs_facet_probe"
+
     inv_corpus = Corpus(tmp_path / "inverted")
     inv_host = "https://facet.example"
     inv_corpus.source(inv_host)
@@ -613,13 +627,17 @@ def test_adaptive_recon_emits_template_alignment_and_reject_editorial_readiness(
         inv_host + "/", 200,
         "<main><h1>Collection</h1><form action='/search' method='get'><input name='on_view' value='1'></form></main>",
     )
+    inv_corpus.response(
+        inv_host + "/search?on_view=1", 200,
+        "<main><h1>Works Currently On View</h1></main>",
+    )
     inv_corpus.freeze()
     with Store(tmp_path / "inv-state") as store:
         inv_res, = _run(store, RecordingArchive(inv_corpus), "adaptive-recon")
     assert inv_res["recon_dossier"]["readiness_summary"] == "inverted_facet_available"
     assert any(r["kind"] == "inverted_facet" for r in inv_res["acquisition_routes"])
 
-    # 3. Pure editorial essay site -> reject_editorial_only.
+    # 3. Pure editorial essay site -> reject_editorial_only (recommended_tier=skip).
     ed_corpus = Corpus(tmp_path / "editorial")
     ed_host = "https://journal.example"
     ed_corpus.source(ed_host)
@@ -634,6 +652,7 @@ def test_adaptive_recon_emits_template_alignment_and_reject_editorial_readiness(
     with Store(tmp_path / "ed-state") as store:
         ed_res, = _run(store, RecordingArchive(ed_corpus), "adaptive-recon")
     assert ed_res["recon_dossier"]["readiness_summary"] == "reject_editorial_only"
+    assert ed_res["recon_dossier"]["access_profile"]["recommended_fetch_tier"] == "skip"
 
     # 4. Prose-heavy commercial gallery -> NOT reject_editorial_only; routes to needs_llm_template_probe.
     gal_corpus = Corpus(tmp_path / "gallery-prose")
@@ -684,9 +703,19 @@ def test_select_adaptive_samples_contrastive_and_inverted_facet_verification(tmp
             groups[url] = (fam, "https://m.example/")
             if fam_idx <= 3:
                 recognized.add(url)
-    chosen = select_adaptive_samples(
+    chosen_default = select_adaptive_samples(
         "src-1", groups, family_meta, recognized, set(), set(),
         family_limit=8, samples_per_family=3,
+    )
+    per_fam_default = {}
+    for row in chosen_default:
+        per_fam_default[row["family_key"]] = per_fam_default.get(row["family_key"], 0) + 1
+    assert per_fam_default["https://m.example/fam1/{slug}"] == 3
+    assert per_fam_default["https://m.example/fam4/{slug}"] <= 2
+
+    chosen = select_adaptive_samples(
+        "src-1", groups, family_meta, recognized, set(), set(),
+        family_limit=8, samples_per_family=3, contrastive_samples=5,
     )
     per_fam = {}
     for row in chosen:
@@ -754,3 +783,90 @@ def test_select_adaptive_samples_contrastive_and_inverted_facet_verification(tmp
         for q in ("sort=1", "sort=2", "sort=3"):
             assert probe._variant(host + "/other?" + q) is True
         assert probe._variant(host + "/other?sort=4") is False
+
+
+def test_cluster_families_protects_root_and_locale_hubs_and_nav_reset():
+    from now_on_display.discovery import html_links
+
+    links = html_links(
+        b"<html><body><nav><div><a href='/en/about'>About</a>"
+        b"<main><a href='/de/exhibitions/show-a'>A</a><a href='/de/exhibitions/show-b'>B</a>"
+        b"<a href='/de/exhibitions/show-c'>C</a><a href='/fr/exhibitions/show-d'>D</a></main>"
+        b"<footer><a href='/contact'>Contact</a></footer></body></html>",
+        "text/html",
+    )
+    in_nav = {link.href: link.in_nav for link in links}
+    assert in_nav["/en/about"] is True
+    assert in_nav["/de/exhibitions/show-a"] is False
+    assert in_nav["/contact"] is False
+
+    candidates = {
+        "https://m.example/de/plan-visit",
+        "https://m.example/de/contact-us",
+        "https://m.example/de/join-support",
+        "https://m.example/de/press-room",
+        "https://m.example/de/exhibitions/show-a",
+        "https://m.example/de/exhibitions/show-b",
+        "https://m.example/de/exhibitions/show-c",
+        "https://m.example/fr/exhibitions/show-a",
+        "https://m.example/en/collection/paintings/w1",
+        "https://m.example/en/collection/sculptures/w2",
+        "https://m.example/en/collection/drawings/w3",
+    }
+    groups, _ = cluster_families(candidates, {}, nav_urls={
+        "https://m.example/de/plan-visit",
+        "https://m.example/de/contact-us",
+        "https://m.example/de/join-support",
+    })
+    assert groups["https://m.example/de/plan-visit"][0] != groups["https://m.example/de/contact-us"][0]
+    assert groups["https://m.example/de/exhibitions/show-a"][0] == groups["https://m.example/fr/exhibitions/show-a"][0]
+    assert "/collection/paintings/" in groups["https://m.example/en/collection/paintings/w1"][0]
+
+
+def test_adaptive_recon_preserves_sample_reserve_past_crawl_delay(tmp_path):
+    corpus = Corpus(tmp_path / "crawl-delay-reserve")
+    host = "https://slow.example"
+    corpus.source(host)
+    corpus.response(
+        host + "/robots.txt", 200,
+        "User-agent: *\nCrawl-delay: 8\nSitemap: https://slow.example/s1.xml\nSitemap: https://slow.example/s2.xml\n",
+        content_type="text/plain",
+    )
+    corpus.response(host + "/", 200, "<main><a href='/exhibitions/current'>Current</a></main>")
+    corpus.response(host + "/s1.xml", 200, site_map(host + "/obj/1", host + "/obj/2"), content_type="application/xml")
+    corpus.response(host + "/s2.xml", 200, site_map(host + "/obj/3"), content_type="application/xml")
+    corpus.response(host + "/exhibitions/current", 200, "<main><h1>Current</h1></main>")
+    corpus.response(host + "/obj/1", 200, "<main><h1>Obj 1</h1></main>")
+    corpus.response(host + "/obj/2", 200, "<main><h1>Obj 2</h1></main>")
+    corpus.response(host + "/obj/3", 200, "<main><h1>Obj 3</h1></main>")
+    corpus.freeze()
+    base = _config()
+    cfg = Config(
+        user_agent=base.user_agent,
+        deadline_seconds=48,
+        source_request_limit=20,
+        campaign_request_limit=40,
+        sample_reserve=3,
+    )
+    with Store(tmp_path / "slow-state") as store:
+        res, = _run(store, RecordingArchive(corpus), "adaptive-recon", cfg)
+    assert res["status"] == "completed"
+    assert res["samples"]
+
+
+def test_multi_hop_entry_redirect_sets_canonical_redirect_candidate(tmp_path):
+    corpus = Corpus(tmp_path / "multi-hop")
+    entry = "https://old.example"
+    corpus.source(entry)
+    corpus.response(entry + "/robots.txt", 404)
+    corpus.response(entry + "/", 301, "", headers={"location": "https://www.old.example/"})
+    corpus.response("https://www.old.example/robots.txt", 404)
+    corpus.response("https://www.old.example/", 301, "", headers={"location": "https://new-museum.example/"})
+    corpus.freeze()
+    with Store(tmp_path / "mh-state") as store:
+        res, = _run(store, RecordingArchive(corpus), "adaptive-recon")
+    assert res["recon_dossier"]["access_profile"]["canonical_redirect_candidate"] == {
+        "from": "https://www.old.example/",
+        "to": "https://new-museum.example/",
+        "status": 301,
+    }

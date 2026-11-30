@@ -7,7 +7,6 @@ import math
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable
-from email.message import Message
 
 from parsel import Selector
 
@@ -29,7 +28,8 @@ _DATE_TOKEN = re.compile(
 )
 _CATALOG_SIGNAL = re.compile(
     r"(?:\b\d+(?:\.\d+)?\s*(?:×|x|by)\s*\d+(?:\.\d+)?\s*(?:cm|mm|in\.?|inches)\b"
-    r"|\b[A-Z]{1,4}[-.]\d{2,}(?:[-.]\d+)*\b"
+    r"|\b(?!COVID|ISBN|ISSN|HTTP|HTML|UTF)[A-Z]{1,3}(?:[-.]\d{2,}){2,}\b"
+    r"|\b\d{4}\.\d+(?:\.\d+)*\b"
     r"|\b(?:oil on canvas|oil on panel|gelatin silver|bronze|etching|lithograph|watercolor|"
     r"öl auf leinwand|huile sur toile|olieverf op doek|acquerello)\b)",
     re.I,
@@ -39,6 +39,10 @@ _COOKIE_OR_MODAL = re.compile(
     r"(?:cookie[-_]?law|cookiebot|cybotcookiebot|onetrust|gdpr[-_]?cookie|cc-banner|cky-consent)",
     re.I,
 )
+_STATUS_BUTTON_TEXT = re.compile(
+    r"\b(?:on\s+view|on\s+display|view|status|gallery|room|available|sold|not\s+on\s+view)\b",
+    re.I,
+)
 _NEGATIVE_CUE_PATTERNS = tuple((
     cue,
     re.compile(
@@ -46,26 +50,18 @@ _NEGATIVE_CUE_PATTERNS = tuple((
         re.I,
     ),
 ) for cue in (
-    "past exhibition", "archived exhibition", "exhibition archive", "ended", "upcoming",
-    "online viewing room", "online only", "online-only", "virtual exhibition",
-    "for sale", "price on request", "sold", "loaned to", "comparison",
+    "past exhibition", "past exhibitions", "archived exhibition", "archived exhibitions",
+    "exhibition archive", "ended", "upcoming",
+    "online viewing room", "online viewing rooms", "online only", "online-only",
+    "virtual exhibition", "virtual exhibitions",
+    "for sale", "price on request", "sold", "loaned to", "on loan to",
+    "not on view", "not on display", "off view", "off display", "no longer", "in storage",
+    "comparison",
 ))
 _MINHASH_SEEDS = tuple(f"nod-dom-mh-{i:02d}".encode() for i in range(32))
 _MAX_SKELETON_PATHS = 500
-_MAX_SLIM_BLOCKS = 80
+_MAX_SLIM_BLOCKS = 200
 _MAX_SLIM_CHARS = 12_000
-
-
-def _decode_html(body: bytes, content_type: str = "text/html") -> tuple[str, str]:
-    msg = Message()
-    msg["Content-Type"] = content_type or "text/html"
-    mime = msg.get_content_type()
-    charset = msg.get_content_charset() or "utf-8-sig"
-    try:
-        text = body.decode(charset, errors="replace")
-    except LookupError:
-        text = body.decode("utf-8-sig", errors="replace")
-    return mime, text.replace("\x00", "\ufffd")
 
 
 def _clean(text: str) -> str:
@@ -114,7 +110,7 @@ def _indexed_xpath(el) -> str:
         step = _semantic_step(cur)
         parent = cur.getparent()
         if parent is not None and isinstance(parent.tag, str) and tag not in {"body", "main", "article"}:
-            same = [c for c in parent if _tag(c) == tag]
+            same = [c for c in parent if isinstance(c.tag, str) and _semantic_step(c) == step]
             if len(same) > 1:
                 idx = same.index(cur) + 1
                 if idx <= 12:
@@ -155,12 +151,21 @@ def _child_signature(el) -> tuple[str, tuple[str, ...]]:
 
 
 def _in_chrome(el) -> bool:
+    nodes = []
     cur = el.getparent()
     while cur is not None and isinstance(cur.tag, str):
-        tag = _tag(cur)
-        if tag in _CHROME_TAGS or cur.attrib.get("role") in {"navigation", "contentinfo", "complementary"}:
-            return True
+        nodes.append(cur)
         cur = cur.getparent()
+    in_content = False
+    for ancestor in reversed(nodes):
+        tag = _tag(ancestor)
+        role = ancestor.attrib.get("role")
+        if tag in {"nav", "footer"} or role in {"navigation", "contentinfo"}:
+            return True
+        if tag in {"main", "article"} or role == "main":
+            in_content = True
+        elif not in_content and (tag in {"header", "aside"} or role == "complementary"):
+            return True
     return False
 
 
@@ -244,9 +249,9 @@ def dom_skeleton(body: bytes, content_type: str = "text/html", *, selector: Sele
     img_count = 0
     visible_chunks = []
 
-    stack = [(root, False, False)]
+    stack = [(root, False, False, False)]
     while stack:
-        el, parent_chrome, parent_anchor = stack.pop()
+        el, parent_chrome, parent_anchor, parent_content = stack.pop()
         if not isinstance(el.tag, str):
             continue
         tag = _tag(el)
@@ -256,10 +261,13 @@ def dom_skeleton(body: bytes, content_type: str = "text/html", *, selector: Sele
             if p := _skeleton_xpath(el):
                 paths.add(p)
 
+        role = el.attrib.get("role")
+        in_content = parent_content or tag in {"main", "article"} or role == "main"
         in_chrome = (
             parent_chrome
-            or tag in _CHROME_TAGS
-            or el.attrib.get("role") in {"navigation", "contentinfo", "complementary"}
+            or tag in {"nav", "footer"}
+            or role in {"navigation", "contentinfo"}
+            or (not in_content and (tag in {"header", "aside"} or role == "complementary"))
         )
         in_anchor = parent_anchor or tag == "a"
         if not in_chrome:
@@ -269,6 +277,8 @@ def dom_skeleton(body: bytes, content_type: str = "text/html", *, selector: Sele
                 img_count += 1
             elif tag == "dt":
                 nxt = el.getnext()
+                while nxt is not None and not isinstance(nxt.tag, str):
+                    nxt = nxt.getnext()
                 if nxt is not None and _tag(nxt) == "dd":
                     kv_pairs += 1
             elif tag == "tr":
@@ -280,7 +290,15 @@ def dom_skeleton(body: bytes, content_type: str = "text/html", *, selector: Sele
                 wc = len(ptext.split())
                 if wc >= 5:
                     p_word_counts.append(wc)
-            elif tag in {"li", "span", "div"} and not any(_tag(c) in {"div", "p", "ul", "ol", "table"} for c in el):
+            elif (
+                tag in {"li", "span", "div"}
+                and not any(_tag(c) in {"div", "p", "ul", "ol", "table"} for c in el)
+                and not any(
+                    _KV_LINE.fullmatch(_node_own_and_inline_text(c))
+                    for c in el
+                    if isinstance(c.tag, str)
+                )
+            ):
                 leaf_txt = _node_own_and_inline_text(el)
                 if _KV_LINE.fullmatch(leaf_txt):
                     kv_pairs += 1
@@ -293,6 +311,7 @@ def dom_skeleton(body: bytes, content_type: str = "text/html", *, selector: Sele
                 total_words += len(cleaned.split())
                 if in_anchor:
                     anchor_chars += len(cleaned)
+        if not parent_chrome:
             if el.tail and (cleaned := _clean(el.tail)):
                 visible_chunks.append(cleaned)
                 total_chars += len(cleaned)
@@ -301,7 +320,7 @@ def dom_skeleton(body: bytes, content_type: str = "text/html", *, selector: Sele
                     anchor_chars += len(cleaned)
         children = list(el)
         for child in reversed(children):
-            stack.append((child, in_chrome, in_anchor))
+            stack.append((child, in_chrome, in_anchor, in_content))
 
     visible_text = " ".join(visible_chunks)
     long_p_words = sum(wc for wc in p_word_counts if wc >= 25)
@@ -368,54 +387,59 @@ def _extract_slot_entries(
     skel_paths = set()
     slots: dict[tuple[str, str | None], str] = {}
 
-    for el in root.iter():
+    def _anchored_sibling_xpath(el, sibling_tag: str, lbl: str) -> str:
+        parent = el.getparent()
+        ps = _skeleton_xpath(parent) if parent is not None else ""
+        if ps and lbl and "'" not in lbl:
+            return f"{ps}/{sibling_tag}[normalize-space()='{lbl}']/following-sibling::{_tag(el)}[1]"
+        return _indexed_xpath(el)
+
+    stack = [(root, False, False)]
+    while stack:
+        el, parent_chrome, parent_content = stack.pop()
         if not isinstance(el.tag, str):
             continue
         tag = _tag(el)
-        if tag in _SKIP_TAGS or _in_chrome(el) and tag not in {"footer", "nav"}:
+        if tag in _SKIP_TAGS or parent_chrome:
             continue
-        # Skip descendants of script/style/noscript/svg/template.
-        cur = el.getparent()
-        skip = False
-        while cur is not None and isinstance(cur.tag, str):
-            if _tag(cur) in _SKIP_TAGS:
-                skip = True
-                break
-            cur = cur.getparent()
-        if skip:
+        role = el.attrib.get("role")
+        in_content = parent_content or tag in {"main", "article"} or role == "main"
+        in_chrome = (
+            tag in {"nav", "footer"}
+            or role in {"navigation", "contentinfo"}
+            or (not in_content and (tag in {"header", "aside"} or role == "complementary"))
+        )
+        if in_chrome and tag not in {"footer", "nav"}:
             continue
         if len(skel_paths) < _MAX_SKELETON_PATHS:
             if sp := _skeleton_xpath(el):
                 skel_paths.add(sp)
 
-        if tag in _CONTAINER_ONLY_TAGS:
-            continue
-        # Leaf or atomic slot elements: headings, dd, td, button, status, standalone p/span/li/footer.
-        has_block_child = any(_tag(c) in _BLOCK_TAGS for c in el)
-        if has_block_child:
-            continue
-        txt = _node_own_and_inline_text(el)
-        if not txt:
-            continue
-        label = None
-        if tag == "dd":
-            prev = el.getprevious()
-            if prev is not None and _tag(prev) == "dt":
-                label = _node_own_and_inline_text(prev)[:40] or None
-                slot_path = _skeleton_xpath(el)
-            else:
-                slot_path = _indexed_xpath(el)
-        elif tag == "td":
-            prev = el.getprevious()
-            if prev is not None and _tag(prev) == "th":
-                label = _node_own_and_inline_text(prev)[:40] or None
-                slot_path = _skeleton_xpath(el)
-            else:
-                slot_path = _indexed_xpath(el)
-        else:
-            slot_path = _indexed_xpath(el)
-        if slot_path:
-            slots.setdefault((slot_path, label), txt)
+        if tag not in _CONTAINER_ONLY_TAGS:
+            has_block_child = any(_tag(c) in (_BLOCK_TAGS | _HEADING_TAGS) for c in el)
+            if not has_block_child:
+                txt = _node_own_and_inline_text(el)
+                if txt:
+                    label = None
+                    if tag in {"dd", "td"}:
+                        expected_prev = "dt" if tag == "dd" else "th"
+                        prev = el.getprevious()
+                        while prev is not None and not isinstance(prev.tag, str):
+                            prev = prev.getprevious()
+                        if prev is not None and _tag(prev) == expected_prev:
+                            lbl = _node_own_and_inline_text(prev)[:40]
+                            label = lbl or None
+                            slot_path = _anchored_sibling_xpath(el, expected_prev, lbl)
+                        else:
+                            slot_path = _indexed_xpath(el)
+                    else:
+                        slot_path = _indexed_xpath(el)
+                    if slot_path:
+                        slots.setdefault((slot_path, label), txt)
+                continue
+
+        for child in reversed(list(el)):
+            stack.append((child, in_chrome, in_content))
 
     _, containers = _detect_card_grids(root)
     return _minhash(skel_paths), slots, containers
@@ -437,11 +461,26 @@ def _slot_prominence(xpath: str, label: str | None) -> tuple[int, int, str]:
 
 
 def _is_chrome_xpath(xpath: str) -> bool:
-    return any(f"/{tag}" in xpath for tag in _CHROME_TAGS)
+    in_content = False
+    for seg in xpath.split("/"):
+        if not seg:
+            continue
+        tag = seg.split("[", 1)[0]
+        if tag in {"nav", "footer"} or "@role='navigation'" in seg or "@role='contentinfo'" in seg:
+            return True
+        if tag in {"main", "article"} or "@role='main'" in seg:
+            in_content = True
+        elif not in_content and (tag in {"header", "aside"} or "@role='complementary'" in seg):
+            return True
+    return False
 
 
-def _is_status_widget(xpath: str) -> bool:
-    return "/button" in xpath or "@role='status'" in xpath or "@itemprop=" in xpath
+def _is_status_widget(xpath: str, samples: Iterable[str] = ()) -> bool:
+    if "@role='status'" in xpath or "@itemprop=" in xpath:
+        return True
+    if "/button" in xpath:
+        return any(_STATUS_BUTTON_TEXT.search(s) for s in samples)
+    return False
 
 
 def align_cluster(pages: list[tuple]) -> dict:
@@ -484,7 +523,7 @@ def align_cluster(pages: list[tuple]) -> dict:
     for (xpath, label), values in by_slot.items():
         distinct = list(dict.fromkeys(values))
         is_chrome = _is_chrome_xpath(xpath)
-        is_status = _is_status_widget(xpath)
+        is_status = _is_status_widget(xpath, distinct)
         # Only chrome chrome-paths use the 60% threshold. Non-chrome slots are boilerplate
         # only when present identically across ALL n pages AND not a status widget.
         is_boilerplate = (
@@ -600,62 +639,82 @@ def slim_for_model(
     blocks = []
     total_chars = 0
     seen_texts = set()
+    current_heading: str | None = None
     body_nodes = sel.xpath("//body")
     root = body_nodes[0].root if body_nodes else sel.root
     if root is not None:
-        for el in root.iter():
+        stack = [(root, False)]
+        while stack:
             if len(blocks) >= _MAX_SLIM_BLOCKS or total_chars >= _MAX_SLIM_CHARS:
                 break
+            el, parent_content = stack.pop()
             if not isinstance(el.tag, str):
                 continue
             tag = _tag(el)
-            if tag in _SKIP_TAGS or tag in _CHROME_TAGS or _in_chrome(el):
+            role = el.attrib.get("role")
+            in_content = parent_content or tag in {"main", "article"} or role == "main"
+            is_chrome = (
+                tag in {"nav", "footer"}
+                or role in {"navigation", "contentinfo"}
+                or (not in_content and (tag in {"header", "aside"} or role == "complementary"))
+            )
+            if (
+                tag in _SKIP_TAGS
+                or is_chrome
+                or el.attrib.get("aria-hidden") == "true"
+                or "hidden" in el.attrib
+                or _COOKIE_OR_MODAL.search(f"{el.attrib.get('id', '')} {el.attrib.get('class', '')}")
+            ):
                 continue
-            cur = el
-            skip = False
-            while cur is not None and isinstance(cur.tag, str):
-                if (
-                    _tag(cur) in _SKIP_TAGS
-                    or cur.attrib.get("aria-hidden") == "true"
-                    or "hidden" in cur.attrib
-                    or _COOKIE_OR_MODAL.search(f"{cur.attrib.get('id', '')} {cur.attrib.get('class', '')}")
-                ):
-                    skip = True
-                    break
-                cur = cur.getparent()
-            if skip or tag in _CONTAINER_ONLY_TAGS:
-                continue
-            has_block_child = any(_tag(c) in _BLOCK_TAGS for c in el)
-            if has_block_child:
-                continue
-            xpath = _indexed_xpath(el)
-            if xpath in bp_set or _skeleton_xpath(el) in bp_set:
-                continue
-            txt = _node_own_and_inline_text(el)
-            if not txt or txt in seen_texts:
-                continue
-            if tag == "dd":
-                prev = el.getprevious()
-                if prev is not None and _tag(prev) == "dt":
-                    dt_txt = _node_own_and_inline_text(prev)
-                    if dt_txt:
-                        txt = f"{dt_txt}: {txt}"
-                    role = "kv"
-                else:
-                    role = "list_item"
-            elif tag in _HEADING_TAGS:
-                role = "heading"
-            elif tag == "li":
-                role = "card" if el.xpath(".//a[@href] | .//img") else "list_item"
-            elif tag == "p":
-                role = "paragraph"
-            elif tag in {"button", "output"} or el.attrib.get("role") == "status":
-                role = "status"
-            else:
-                role = "kv" if _KV_LINE.fullmatch(txt) else "text"
-            seen_texts.add(txt)
-            blocks.append({"id": f"B{len(blocks) + 1}", "role": role, "xpath": xpath, "text": txt[:800]})
-            total_chars += len(txt[:800])
+            if tag not in _CONTAINER_ONLY_TAGS:
+                has_block_child = any(_tag(c) in (_BLOCK_TAGS | _HEADING_TAGS) for c in el)
+                if not has_block_child:
+                    xpath = _indexed_xpath(el)
+                    if xpath not in bp_set and _skeleton_xpath(el) not in bp_set:
+                        txt = _node_own_and_inline_text(el)
+                        if txt:
+                            if tag == "dt":
+                                nxt = el.getnext()
+                                while nxt is not None and not isinstance(nxt.tag, str):
+                                    nxt = nxt.getnext()
+                                if nxt is not None and _tag(nxt) == "dd" and _node_own_and_inline_text(nxt):
+                                    continue
+                            if tag == "dd":
+                                prev = el.getprevious()
+                                while prev is not None and not isinstance(prev.tag, str):
+                                    prev = prev.getprevious()
+                                if prev is not None and _tag(prev) == "dt":
+                                    dt_txt = _node_own_and_inline_text(prev)
+                                    if dt_txt:
+                                        txt = f"{dt_txt}: {txt}"
+                                    blk_role = "kv"
+                                else:
+                                    blk_role = "list_item"
+                            elif tag in _HEADING_TAGS:
+                                blk_role = "heading"
+                                current_heading = txt[:160]
+                            elif tag == "li":
+                                blk_role = "card" if el.xpath(".//a[@href] | .//img") else "list_item"
+                            elif tag == "p":
+                                blk_role = "paragraph"
+                            elif tag in {"button", "output"} or el.attrib.get("role") == "status":
+                                blk_role = "status"
+                            else:
+                                blk_role = "kv" if _KV_LINE.fullmatch(txt) else "text"
+                            if txt not in seen_texts:
+                                seen_texts.add(txt)
+                                clipped = txt[:800]
+                                blocks.append({
+                                    "id": f"B{len(blocks) + 1}",
+                                    "role": blk_role,
+                                    "xpath": xpath,
+                                    "section_heading": current_heading,
+                                    "text": clipped,
+                                })
+                                total_chars += len(clipped)
+                    continue
+            for child in reversed(list(el)):
+                stack.append((child, in_content))
 
     joined_blocks = "\n".join(b["text"] for b in blocks)
     cues = [cue for cue, pattern in _NEGATIVE_CUE_PATTERNS if pattern.search(joined_blocks)]
