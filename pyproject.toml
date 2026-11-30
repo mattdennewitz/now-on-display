@@ -23,6 +23,7 @@ extract = ["firecrawl>=4.59,<5"]
 
 [project.scripts]
 nod-probe = "now_on_display.cli:main"
+nod-census = "now_on_display.census:main"
 nod-extract = "now_on_display.extract:main"
 
 [tool.setuptools.packages.find]

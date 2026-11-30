@@ -775,13 +775,18 @@ class AsyncCaptureClient:
                                 raise _CaptureError("invalid_response_headers")
                             if not acc.allow_truncate and expected_len is not None and expected_len > acc.wire_limit:
                                 raise _CaptureError("response_byte_limit")
-                            async for chunk in response.aiter_raw():
-                                if not chunk:
-                                    continue
-                                if time.monotonic() - started > effective_timeout:
-                                    raise TimeoutError
-                                if acc.feed(chunk):
-                                    break
+                            if response.is_stream_consumed:
+                                raw_chunk = response.content
+                                if raw_chunk:
+                                    acc.feed(raw_chunk)
+                            else:
+                                async for chunk in response.aiter_raw():
+                                    if not chunk:
+                                        continue
+                                    if time.monotonic() - started > effective_timeout:
+                                        raise TimeoutError
+                                    if acc.feed(chunk):
+                                        break
                             incomplete = expected_len is not None and acc.wire_bytes < expected_len
                             body, truncated = acc.finish(incomplete=incomplete)
                         finally:

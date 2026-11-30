@@ -449,3 +449,118 @@ def test_decode_html_sanitizes_control_chars_and_snapshots_retain_multi_value_he
         provenance="direct_public_capture",
     )
     assert "truncated" not in cap_untrunc.model_dump()
+
+
+def test_async_network_backend_fallback_client_cause_chain_and_fetch_many(monkeypatch):
+    import asyncio
+    import socket
+    import ssl
+    import time
+    import httpcore
+    import httpx
+    from now_on_display import capture_http
+
+    class _FakeStream(httpcore.AsyncNetworkStream):
+        async def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+            return b""
+
+        async def write(self, buffer: bytes, timeout: float | None = None) -> None:
+            return None
+
+        async def aclose(self) -> None:
+            return None
+
+    class _FallbackBackend(httpcore.AsyncNetworkBackend):
+        def __init__(self):
+            self.calls = []
+
+        async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+            self.calls.append((host, timeout))
+            if ":" in host:
+                raise TimeoutError("blackholed ipv6")
+            return _FakeStream()
+
+        async def sleep(self, seconds: float) -> None:
+            await asyncio.sleep(seconds)
+
+    monkeypatch.setattr(
+        capture_http.socket,
+        "getaddrinfo",
+        lambda host, port, **kwargs: [
+            (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("2001:4860:4860::8888", port, 0, 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", port)),
+        ],
+    )
+    inner = _FallbackBackend()
+    backend = capture_http._SafeAsyncNetworkBackend(inner)
+    stream = asyncio.run(backend.connect_tcp("example.org", 443, timeout=16.0))
+    assert isinstance(stream, _FakeStream)
+    assert len(inner.calls) == 2
+    assert inner.calls[0][0] == "2001:4860:4860::8888" and inner.calls[0][1] <= 5.0
+    assert inner.calls[1][0] == "93.184.216.34"
+
+    # Private DNS answer denied.
+    monkeypatch.setattr(
+        capture_http.socket,
+        "getaddrinfo",
+        lambda host, port, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", port))],
+    )
+    with __import__("pytest").raises(capture_http._CaptureError, match="destination_denied"):
+        asyncio.run(backend.connect_tcp("localhost.example", 80, timeout=2.0))
+
+    # Multi-hop __cause__ chain unwinding for ssl.SSLError and overall anyio timeout.
+    class _CauseTransport(httpx.AsyncBaseTransport):
+        def __init__(self, mode: str):
+            self.mode = mode
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if self.mode == "ssl":
+                outer = httpx.ConnectError("connect failed")
+                mid = OSError("wrapped")
+                mid.__cause__ = ssl.SSLError("bad cert")
+                outer.__cause__ = mid
+                raise outer
+            await asyncio.sleep(0.3)
+            return httpx.Response(200, content=b"late")
+
+    async def _run_errors():
+        async with capture_http.AsyncCaptureClient(transport=_CauseTransport("ssl")) as c1:
+            r1 = await c1.fetch("https://a.example/", user_agent="Test/1.0", max_bytes=1024, timeout=2.0)
+        async with capture_http.AsyncCaptureClient(transport=_CauseTransport("slow")) as c2:
+            r2 = await c2.fetch("https://b.example/", user_agent="Test/1.0", max_bytes=1024, timeout=0.05)
+        return r1, r2
+
+    err_ssl, err_to = asyncio.run(_run_errors())
+    assert err_ssl.error == "tls_failure"
+    assert err_to.error == "transport_timeout"
+
+    # fetch_many concurrency bound & per-host pacing outside semaphore.
+    active = {"cur": 0, "max": 0}
+    seen_urls: list[str] = []
+
+    class _CountingClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+        async def fetch(self, url, **kwargs):
+            active["cur"] += 1
+            active["max"] = max(active["max"], active["cur"])
+            seen_urls.append(url)
+            await asyncio.sleep(0.02)
+            active["cur"] -= 1
+            return capture_http.Result(200, None, {"content-type": "text/plain"}, "2026-11-29T00:00:00+00:00", 1, b"ok")
+
+    monkeypatch.setattr(capture_http, "AsyncCaptureClient", _CountingClient)
+    urls = [f"https://h{i}.example/" for i in range(6)]
+    t0 = time.monotonic()
+    many = asyncio.run(capture_http.fetch_many(urls, user_agent="Test/1.0", max_bytes=1024, timeout=2.0, concurrency=2, per_host_delay=0.1))
+    assert len(many) == 6
+    assert active["max"] <= 2
+    # Different hosts should NOT wait for each other's per_host_delay.
+    assert (time.monotonic() - t0) < 0.25

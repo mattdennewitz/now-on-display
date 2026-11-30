@@ -14,10 +14,10 @@ from urllib.parse import urlsplit
 from .archive import START, Archive
 from .capture_http import fetch
 from .capture_ledger import CaptureLedger
-from .cli import _freeze, _write_json
+from .cli import _freeze, _policies, _write_json
 from .config import Config
 from .crawl import run_arms
-from .evaluation import POLICIES
+from .evaluation import ALL_POLICIES, POLICIES
 from .store import Store, WriterLockedError, writer_lock
 from .urls import origin
 
@@ -46,7 +46,7 @@ def _entered(source, runs, index):
     }
 
 
-def _capture_report(archive, ledger, records, *, complete, campaign_limit):
+def _capture_report(archive, ledger, records, *, complete, campaign_limit, policies=POLICIES):
     responses = ledger.responses()
     by_url = {row["url"]: row for row in responses}
     gaps = ledger.gaps()
@@ -80,7 +80,7 @@ def _capture_report(archive, ledger, records, *, complete, campaign_limit):
     gaps = list({json.dumps(gap, sort_keys=True): gap for gap in gaps}.values())
     holdout = sum(view["review_status"] == "awaiting_review" and view["institutions"][0]["split"] == "holdout"
                   for view in observations)
-    complete = complete and len(records) == len(archive.sources) and all(len(rows) == len(POLICIES) for rows in records.values())
+    complete = complete and len(records) == len(archive.sources) and all(len(rows) == len(policies) for rows in records.values())
     status_totals = Counter(str(row["status"]) for row in responses if row["status"] is not None)
     errors = Counter(row["error"] for row in responses if row["error"])
     verified_bodies = sum(row["sha256"] is not None and not row["error"] for row in responses)
@@ -110,19 +110,31 @@ def _capture_report(archive, ledger, records, *, complete, campaign_limit):
     return manifest, review
 
 
-def collect(archive, config, output: Path, *, source_limit: int, direct_fetch=fetch):
+def collect(archive, config, output: Path, *, source_limit: int, policies=POLICIES, direct_fetch=None):
+    if direct_fetch is None:
+        direct_fetch = fetch
+    selected_policies = tuple(policies)
+    if not selected_policies or any(p not in ALL_POLICIES for p in selected_policies):
+        raise ValueError(f"unknown or empty policies: {selected_policies!r}")
     if not 0 < source_limit == len(archive.sources):
         raise ValueError(f"--source-limit must explicitly match the frozen {len(archive.sources)} sources")
     if config.campaign_request_limit < source_limit * config.source_request_limit:
         raise ValueError("campaign_request_limit would cut off a matched arm before all sources can run")
     if output.resolve() == archive.path.parent or (output / "manifest.json").resolve() == archive.path:
         raise ValueError("capture output cannot overwrite the frozen cohort or existing research archive")
-    direct_limit = min(config.campaign_request_limit, source_limit * len(POLICIES) * config.source_request_limit)
+    direct_limit = min(config.campaign_request_limit, source_limit * len(selected_policies) * config.source_request_limit)
     out = output.resolve()
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     with writer_lock(out), ExitStack() as stack:
-        _freeze(out / "capture-inputs.json", {"cohort_sha256": archive.digest, "config": config.model_dump(mode="json"),
-                                            "source_limit": source_limit, "direct_limit": direct_limit})
+        frozen_inputs = {
+            "cohort_sha256": archive.digest,
+            "config": config.model_dump(mode="json"),
+            "source_limit": source_limit,
+            "direct_limit": direct_limit,
+        }
+        if selected_policies != POLICIES:
+            frozen_inputs["policies"] = list(selected_policies)
+        _freeze(out / "capture-inputs.json", frozen_inputs)
         path = out / "manifest.json"
         if path.is_file():
             prior = Archive(path)
@@ -131,7 +143,7 @@ def collect(archive, config, output: Path, *, source_limit: int, direct_fetch=fe
         ledger = stack.enter_context(CaptureLedger(out, archive.sources, user_agent=config.user_agent,
                                                   fetch=direct_fetch, campaign_limit=direct_limit))
         arms = []
-        for policy in POLICIES:
+        for policy in selected_policies:
             store = stack.enter_context(Store(out / "operations" / policy))
             campaign = store.campaign("capture", {"cohort_sha256": archive.digest, "policy": policy,
                                                   "config": config.model_dump(mode="json")}, START)
@@ -141,7 +153,9 @@ def collect(archive, config, output: Path, *, source_limit: int, direct_fetch=fe
         records = defaultdict(list)
 
         def save(complete):
-            manifest, review = _capture_report(archive, ledger, records, complete=complete, campaign_limit=direct_limit)
+            manifest, review = _capture_report(
+                archive, ledger, records, complete=complete, campaign_limit=direct_limit, policies=selected_policies,
+            )
             _write_json(out / "review-index.json", review)
             _write_json(path, manifest)
             return manifest["study"]
@@ -150,7 +164,7 @@ def collect(archive, config, output: Path, *, source_limit: int, direct_fetch=fe
             [run] = result
             source_id = run["source_id"]
             records[source_id].append(run)
-            if len(records[source_id]) == len(POLICIES):
+            if len(records[source_id]) == len(selected_policies):
                 state = save(False)
                 print(f"CAPTURE_CHECKPOINT {len(records)}/{source_limit} sources; {state['recorded_responses']} response records",
                       file=sys.stderr, flush=True)
@@ -169,9 +183,16 @@ def main(argv=None):
     parser.add_argument("--config", type=Path, required=True, help="capture and replay settings including public contact")
     parser.add_argument("--output", type=Path, required=True, help="private capture and operation state directory")
     parser.add_argument("--source-limit", type=int, required=True, help="explicit number of frozen sources to collect")
+    parser.add_argument(
+        "--policies", type=_policies, default=POLICIES,
+        help="comma-separated policies (link-first,sitemap-families,adaptive-recon) or 'all'",
+    )
     args = parser.parse_args(argv)
     try:
-        report = collect(Archive(args.cohort), Config.load(args.config), args.output, source_limit=args.source_limit)
+        report = collect(
+            Archive(args.cohort), Config.load(args.config), args.output,
+            source_limit=args.source_limit, policies=args.policies,
+        )
     except WriterLockedError as error:
         print(f"capture: {error}", file=sys.stderr)
         return 3
